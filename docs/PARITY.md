@@ -195,7 +195,7 @@ since the previous list are under "Done" at the end, with their commits.
 
 | # | Item | Flags | NVOL |
 |---|---|---|---|
-| F6 | PCRE2's features on grepper's own engine (D1): look-around, backreferences, the PCRE syntax and its errors, with #3503; then `--engine pcre2`, and `--engine auto`'s fallback (F5 refuses it) | `-P --pcre2-version --engine` | new: whatever SIMD steps the ported features need |
+| F6 | PCRE2's features on grepper's own engine (D1): look-around, backreferences, the PCRE syntax and its errors, with #3503; then `--engine pcre2`, and `--engine auto`'s fallback (F5 refuses it). In progress, as a port of PCRE2 10.43 itself (`src/pcre2`, BSD-3-Clause kept): F6a the compiler (pcre2_compile, auto_possess, study) is done, byte-equal to the C over ~100k patterns (`tests/pcre2_compare.py` against `tools/pcre2_oracle`); next F6b the matcher (pcre2_match), F6c grep-pcre2's matcher and the flags | `-P --pcre2-version --engine` | new: whatever SIMD steps the ported features need |
 | F7 | hyperlinks | `--hyperlink-format --hostname-bin` | none |
 | F8 | skipping the file stdout is redirected to, with #3617 | | none |
 | F9 | the `--debug` and `--trace` logs (they would also show the meta strategy chosen, which today needs a debug build) | `--debug --trace` | none |

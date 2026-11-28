@@ -106,3 +106,7 @@ Install it by copying the directory into the agent's skills directory (for Claud
 grepper is a port of ripgrep by Andrew Gallant, which is dual-licensed under the Unlicense and
 MIT. This port takes it under the Unlicense, and is licensed under the MIT licence
 ([LICENSE](LICENSE)). ripgrep remains the reference for grepper's behaviour.
+
+The directory `src/pcre2` is a port of parts of PCRE2 10.43 (the version ripgrep 14.1.1
+bundles) by Philip Hazel, University of Cambridge. It keeps PCRE2's BSD-3-Clause licence
+([src/pcre2/LICENCE](src/pcre2/LICENCE)).

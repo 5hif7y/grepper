@@ -20,6 +20,8 @@ Worker :: struct {
 	m:        Matcher,
 	searcher: Searcher,
 	read_buf: [dynamic]u8,     // the line buffer of read searches, kept across files
+	decode_buf: []u8,          // the decoder's 8 KiB (Searcher::decode_buffer)
+	stdin_buf:  []u8,          // StdinLock's 8 KiB
 	kind:     Printer_Kind,
 	std:      Standard_Printer,
 	sum:      Summary_Printer,
@@ -48,7 +50,10 @@ worker_new :: proc(h: ^Hi_Args, m: ^Matcher) -> (w: Worker) {
 		passthru = h.passthru,
 		stop_on_nonmatch = h.stop_on_nonmatch,
 		mmap = h.mmap,
+		bom_sniffing = h.encoding != .Disabled,
 	}
+	w.decode_buf = make([]u8, DECODE_BUFFER_SIZE)
+	w.stdin_buf = make([]u8, STDIN_BUF_SIZE)
 	if !h.passthru {
 		w.searcher.before_context = h.before_context
 		w.searcher.after_context = h.after_context
@@ -116,21 +121,23 @@ worker_new :: proc(h: ^Hi_Args, m: ^Matcher) -> (w: Worker) {
 	return
 }
 
-// stdin to its end
-read_all_stdin :: proc() -> (data: []u8, err: os.Error) {
-	buf: [dynamic]u8
-	chunk: [64 * 1024]u8
-	for {
-		n, e := os.read(os.stdin, chunk[:])
-		if n > 0 { append(&buf, ..chunk[:n]) }
-		// the end, or a closed pipe, as the line buffer reads them
-		if e == .EOF || e == .Broken_Pipe || (e == nil && n == 0) { break }
-		if e != nil {
-			delete(buf)
-			return nil, e
-		}
+// Searcher::search_reader: every read through the decoder; multi line mode reads it all
+// (fill_multi_line_buffer_from_file and _from_reader both read through it)
+search_reader :: proc(w: ^Worker, src: Byte_Source, sink: ^Sink) -> os.Error {
+	dec: Decode_Reader
+	decode_reader_init(&dec, src, w.searcher.encoding, w.searcher.bom_sniffing, w.decode_buf)
+	if multi_line_with_matcher(&w.searcher, &w.m) {
+		data := decode_read_all(&dec) or_return
+		defer delete(data)
+		multi_line_search(&w.searcher, &w.m, data[:], sink)
+		return nil
 	}
-	return buf[:], nil
+	lb := Line_Buffer{handle = src.file, dec = &dec, binary = w.searcher.binary, lineterm = w.searcher.line_term}
+	lb.buf = w.read_buf
+	resize(&lb.buf, DEFAULT_BUFFER_CAPACITY)
+	err := read_by_line(&w.searcher, &w.m, &lb, sink)
+	w.read_buf = lb.buf
+	return err
 }
 
 // the search of one haystack; has_match decides the exit code
@@ -151,17 +158,8 @@ worker_search :: proc(w: ^Worker, hay: Haystack) -> (has_match: bool, err: Maybe
 		json_sink = json_sink_with_path(&w.json, &w.m, hay.path)
 		sink = &json_sink
 	}
-	if hay.is_stdin && multi_line_with_matcher(&w.searcher, &w.m) {
-		// the whole haystack in memory, as ripgrep reads it for multi line mode
-		data, e := read_all_stdin()
-		if e != nil { return false, os_error_message(e) }
-		defer delete(data)
-		multi_line_search(&w.searcher, &w.m, data, &sink)
-	} else if hay.is_stdin {
-		lb := Line_Buffer{handle = hay_stdin(), binary = w.searcher.binary, lineterm = w.searcher.line_term}
-		lb.buf = make([dynamic]u8, DEFAULT_BUFFER_CAPACITY)
-		defer delete(lb.buf)
-		if e := read_by_line(&w.searcher, &w.m, &lb, &sink); e != nil {
+	if hay.is_stdin {
+		if e := search_reader(w, Byte_Source{file = hay_stdin(), stdin_buf = w.stdin_buf}, &sink); e != nil {
 			return false, os_error_message(e)
 		}
 	} else {
@@ -175,7 +173,12 @@ worker_search :: proc(w: ^Worker, hay: Haystack) -> (has_match: bool, err: Maybe
 			if mp, ok := map_file(f); ok {
 				mapped = true
 				defer unmap_file(&mp)
-				if multi_line_with_matcher(&w.searcher, &w.m) {
+				if slice_needs_transcoding(w.searcher.encoding, w.searcher.bom_sniffing, mp.data) {
+					// search_slice hands the slice to search_reader
+					if re := search_reader(w, Byte_Source{data = mp.data, is_slice = true}, &sink); re != nil {
+						return false, os_error_message(re)
+					}
+				} else if multi_line_with_matcher(&w.searcher, &w.m) {
 					multi_line_search(&w.searcher, &w.m, mp.data, &sink)
 				} else {
 					slice_by_line(&w.searcher, &w.m, mp.data, &sink)
@@ -183,18 +186,8 @@ worker_search :: proc(w: ^Worker, hay: Haystack) -> (has_match: bool, err: Maybe
 			}
 		}
 		if !mapped {
-			if multi_line_with_matcher(&w.searcher, &w.m) {
-				data, re := hay_read_all(f, context.allocator)
-				if re != nil { return false, os_error_message(re) }
-				defer delete(data)
-				multi_line_search(&w.searcher, &w.m, data, &sink)
-			} else {
-				lb := Line_Buffer{handle = f, binary = w.searcher.binary, lineterm = w.searcher.line_term}
-				lb.buf = w.read_buf
-				resize(&lb.buf, DEFAULT_BUFFER_CAPACITY)
-				re := read_by_line(&w.searcher, &w.m, &lb, &sink)
-				w.read_buf = lb.buf
-				if re != nil { return false, os_error_message(re) }
+			if re := search_reader(w, Byte_Source{file = f}, &sink); re != nil {
+				return false, os_error_message(re)
 			}
 		}
 	}

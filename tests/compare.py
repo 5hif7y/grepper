@@ -27,7 +27,12 @@ FILES = {
     "rsuffix.txt": b"a z xz\nq zz z\n",
     # grapheme clusters for --max-columns-preview: combining marks, a ZWJ emoji, flags,
     # Hangul jamo, a Prepend, CR LF, whitespace (bstr's ASCII fast path skips it), invalid UTF-8
-    "graphemes.txt": "éé\U0001f469‍\U0001f4bb needle ë needle\n".encode()
+    # BOM sniffing: UTF-16 (an unpaired surrogate and an odd last byte), a UTF-8 BOM
+    "utf16le.txt": b"\xff\xfe" + "alpha one\nété alpha \U0001f600\n\ud83d beta\nalpha\n".encode("utf-16-le", "surrogatepass") + b"\x61",
+    "utf16be.txt": b"\xfe\xff" + "alpha\nbeta alpha\n".encode("utf-16-be"),
+    "bom_only.txt": b"\xff\xfe",
+    "utf8bom.txt": b"\xef\xbb\xbfalpha one\nalpha two\n",
+    "graphemes.txt":"éé\U0001f469‍\U0001f4bb needle ë needle\n".encode()
     + "flag \U0001f1fa\U0001f1f8\U0001f1e6\U0001f1fa x 각 ؀a needle\n".encode()
     + b"ab\r\n \t abc needle\n"
     + b"bad \xff\xe2\x82 \xf0\x9f\x91 needle\n",
@@ -221,6 +226,16 @@ CASES = [
     ("max columns color", ["--color", "always", "-M", "12", "alpha", "ws.txt"]),
     # --max-columns-preview: the first N grapheme clusters (bstr's UAX #29 segmentation)
     ("max columns preview", ["-M", "5", "--max-columns-preview", "-e", "needle", "graphemes.txt"]),
+    # BOM sniffing: UTF-16 transcoded (a memory map too), a UTF-8 BOM stripped, -E none raw
+    ("utf-16le with a bom", ["-n", "-b", "alpha|\\x{FFFD}", "utf16le.txt"]),
+    ("utf-16le with a bom, read", ["--no-mmap", "-n", "-b", "alpha|\\x{FFFD}", "utf16le.txt"]),
+    ("utf-16le with a bom, multi line", ["-U", "-n", "one\\n.*alpha", "utf16le.txt"]),
+    ("utf-16be with a bom", ["-c", "alpha", "utf16be.txt"]),
+    ("utf-16 bom only", ["-c", "", "bom_only.txt"]),
+    ("utf-8 bom", ["-n", "-b", "^alpha", "utf8bom.txt"]),
+    ("utf-8 bom, read", ["--no-mmap", "-n", "^alpha", "utf8bom.txt"]),
+    ("no encoding", ["-E", "none", "-c", "a", "utf16le.txt"]),
+    ("utf-16 in a walk", ["-c", "-g", "utf16*", "alpha"]),
     ("max columns preview, matches", ["-M", "9", "--max-columns-preview", "--color", "always", "-e", "needle|e", "graphemes.txt"]),
     ("max columns preview, one more match", ["-M", "2", "--max-columns-preview", "-r", "R", "-e", "c", "graphemes.txt"]),
     ("max columns preview, only matching", ["-M", "3", "--max-columns-preview", "-o", "-e", "needle.*", "graphemes.txt"]),
@@ -418,6 +433,13 @@ STDIN_CASES = [
     ("stdin count", ["-c", "a"], b"a\nb\na\n"),
     ("stdin binary", ["alpha"], b"alpha\x00\nalpha\n"),
     ("stdin patterns", ["-f", "-", "plain.txt"], b"beta\nagain\n"),
+    # where binary detection stops reading stdin: StdinLock's buffer (12 KiB on Windows,
+    # 8 KiB elsewhere) after the 3 bytes the BOM peeker reads, then the line buffer's fills
+    ("stdin binary after the first fill", ["-n", "m"],
+     b"".join(b"m%08d\n" % i for i in range(2000)) + b"\x00" + b"".join(b"m%08d\n" % i for i in range(2000))),
+    ("stdin utf-16 with a bom", ["-n", "-b", "alpha|\\x{FFFD}"],
+     b"\xff\xfe" + "alpha one\né alpha \U0001f600\nbeta\n".encode("utf-16-le") + b"\x00\xd8\x61"),
+    ("stdin utf-8 bom", ["-n", "-b", "alpha"], b"\xef\xbb\xbfalpha\nalpha\n"),
 ]
 
 # recursive cases, run in tests/fixtures/tree; their lines are compared sorted (the walk order

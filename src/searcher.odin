@@ -25,6 +25,8 @@ Searcher :: struct {
 	binary:           Binary_Detection,
 	mmap:             bool,
 	max_matches:      Maybe(u64),   // -m, which the multi line search counts in matches
+	encoding:         Maybe(Encoding), // -E: transcode every haystack from it (a BOM overrides)
+	bom_sniffing:     bool,         // off with -E none
 }
 
 max_context :: proc(s: ^Searcher) -> int { return max(s.before_context, s.after_context) }
@@ -41,6 +43,7 @@ Line_Buffer :: struct {
 	cap:      int,
 	buf:      [dynamic]u8,
 	handle:   Hay_File,
+	dec:      ^Decode_Reader,   // reader mode: reads go through encoding_rs_io (src/decode.odin)
 	eof_seen: bool,
 
 	pos, last_lineterm, end: int,
@@ -95,6 +98,11 @@ lb_read :: proc(lb: ^Line_Buffer) -> (n: int, err: os.Error) {
 		resize(&lb.buf, len(lb.buf) + max(1, len(lb.buf)) * 2)
 	}
 	if lb.eof_seen { return 0, nil }
+	if lb.dec != nil {
+		n, err = decode_reader_read(lb.dec, lb.buf[lb.end:])
+		if n == 0 { lb.eof_seen = true }
+		return
+	}
 	n, err = hay_read(lb.handle, lb.buf[lb.end:])
 	if err == .EOF || err == .Broken_Pipe { err = nil }
 	if n == 0 { lb.eof_seen = true }

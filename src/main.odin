@@ -99,6 +99,14 @@ run :: proc(args: []string) -> int {
 		if !matches_possible(&h) { break }
 		m, merr := build_matcher(&h)
 		if msg, bad := merr.?; bad {
+			// --engine auto: the default engine first, PCRE2 when it refuses the regex (a
+			// look-around, a backreference, the size limit). Until grepper has PCRE2's
+			// features (F6), that second attempt is refused rather than reported as rg's
+			// combined error, which would be wrong whenever PCRE2 would have searched
+			if h.engine == .Auto {
+				eprint_error("--engine auto with a regex the default engine refuses (ripgrep then tries PCRE2) is not supported by grepper yet (see docs/PARITY.md)")
+				return 2
+			}
 			eprint_error(msg)
 			return 2
 		}

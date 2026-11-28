@@ -62,7 +62,7 @@ Status: `done`, `partial` (what is missing is said), `todo`.
 | no Unicode | `--no-unicode` | done |
 | patterns from a file | `-f` | done |
 | literal extraction (prefixes, inner, suffixes) feeding NVOL prefilters | | partial: patterns that are only literals go to NVOL memmem or Teddy; a regex has no prefilter yet |
-| engines: lazy DFA, PikeVM, bounded backtracker, one-pass | `--engine --dfa-size-limit --regex-size-limit` | partial: lazy DFA and PikeVM; the size limits are parsed and not applied; `--engine` is refused |
+| engines: lazy DFA, PikeVM, bounded backtracker, one-pass | `--engine --dfa-size-limit --regex-size-limit` | partial: lazy DFA, PikeVM, bounded backtracker, one-pass; both size limits applied as rg (`--regex-size-limit`: `src/regex_nfa_size.odin`, `tests/size_limit.py`); `--engine default` and `auto` accepted, `auto` refused only where rg would fall back to PCRE2, and `pcre2` refused, until F6 |
 | PCRE2 | `-P --pcre2-version` | todo: ripgrep links PCRE2 (C); decide later |
 
 ## 3. Walk and filters (ignore, globset)
@@ -195,8 +195,7 @@ since the previous list are under "Done" at the end, with their commits.
 
 | # | Item | Flags | NVOL |
 |---|---|---|---|
-| F5 | the regex size limit, and `--engine` | `--regex-size-limit --engine` | none |
-| F6 | PCRE2's features on grepper's own engine (D1): look-around, backreferences, the PCRE syntax and its errors, with #3503 | `-P --pcre2-version` | new: whatever SIMD steps the ported features need |
+| F6 | PCRE2's features on grepper's own engine (D1): look-around, backreferences, the PCRE syntax and its errors, with #3503; then `--engine pcre2`, and `--engine auto`'s fallback (F5 refuses it) | `-P --pcre2-version --engine` | new: whatever SIMD steps the ported features need |
 | F7 | hyperlinks | `--hyperlink-format --hostname-bin` | none |
 | F8 | skipping the file stdout is redirected to, with #3617 | | none |
 | F9 | the `--debug` and `--trace` logs (they would also show the meta strategy chosen, which today needs a debug build) | `--debug --trace` | none |
@@ -257,6 +256,7 @@ since the previous list are under "Done" at the end, with their commits.
 | F2 | encodings, as grep-searcher reads through encoding_rs_io 0.1.7 and encoding_rs 0.8.34: every haystack through the reader (BOM sniffing, UTF-8 BOM stripped, Rust's StdinLock buffer in front of stdin: 12 KiB on Windows, 8 elsewhere), `-E` with all 228 WHATWG labels, and all 39 decoders (UTF-8, UTF-16LE/BE, 28 single-byte, x-user-defined, gb18030/GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR), ported with their space checks so the reads are rg's. Level with or ahead of rg: 100 MB of UTF-16 210 ms (rg 212), 19 MB of Shift_JIS 183 (rg 209), gb18030 245 (rg 244). `tests/encoding_fuzz.py`, `tests/encoding_labels.py` | 0ad3a36, 2b3b239, fff7050 |
 | F3 | `-z`: grep-cli 0.1.10's decompression rules and command reader, with ripgrep 16.0.0's #3222 (`--` before the path) and #3342 (magic numbers); #3382 shown fixed with a truncated archive. Windows spawn written in std's way, since Odin's `os.pipe` makes both ends inheritable (finding 10): 64 KiB pipes, only the child's ends inheritable, under a lock. Level with rg: 60 MB gzip archive 166 ms (rg 164, 16.0.0 170; gzip alone 82); start-up 47 ms (rg 51) once PATH is checked with `GetFileAttributesW` and each program looked up once. `tests/zip_compare.py`: 54/54 Windows, 56/56 Linux | 1864acb |
 | F4 | `--pre --pre-glob`: the program resolved by grep-cli once the matcher is built, run with the path as argument and the file as stdin; std's spawn on each system: on Windows `resolve_exe`, batch files through cmd.exe with `make_bat_command_line` (`%` passed as `%%cd:~,%`), FormatMessageW errors; on Linux `posix_spawnp`, so an exec's errno is std's. Errors show Command's Debug as each official build does (the single quote escaped on Windows only). Also fixed: error lines with a path that is not UTF-8 are now lossy, as rg's (f77489f). `--pre cat` over 60 MB: 94 ms (rg 126). `tests/pre_compare.py`: 76/76 Windows, 89/89 Linux | e03eee2 |
+| F5 | `--regex-size-limit`, 100 MiB by default, as regex-automata 0.4.7's Thompson builder counts it (states x 32 bytes, Sparse transitions x 8, Union alternatives x 4) over the forward and reverse NFAs Core::new builds: a replay of its compiler (literal trie, UTF-8 compiler and both caches), settled by a per-class upper bound unless near the limit, so start-up stays level (`\w{200}` 146 ms, rg 146). Thresholds equal rg's to the byte (`tests/size_limit.py`, Windows and Linux). `--engine default` and `auto` accepted; `auto`'s PCRE2 fallback and `pcre2` wait for F6 | c39b28d, f90e372 |
 | survey | 25 patterns against rg on the 524 MiB file (2026-11-25): grepper ahead or level on 21. The 20x gap found (`-c 'Holmes.{0,40}Watson'` 12,428 ms vs rg 779) was the lazy DFA's table growing a row at a time with Odin's `resize`, quadratic on Windows: doubled, 718 ms (9196575; Odin finding 8) | 9196575 |
 | P9 | `tests/stress_walk.py`, the watch for P9's hang | 953f3fb |
 | P3 | accelerated lazy DFA states: `^\s*$` 1686 -> 770 ms on the 523 MiB file (rg ~820) | earlier |

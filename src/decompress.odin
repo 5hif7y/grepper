@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Matías Alemán (5hif7y). SPDX-License-Identifier: MIT
 package grepper
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:thread"
@@ -49,8 +50,8 @@ decompression_matcher_new :: proc() -> (m: Decompression_Matcher) {
 			if c.prog == args[0] { r = c; break }
 		}
 		if r.prog == "" {
-			bin, ok := resolve_binary(args[0])
-			r = Resolved{args[0], bin, ok}
+			bin, err := resolve_binary(args[0])
+			r = Resolved{args[0], bin, err == ""}
 			cache[cached] = r
 			cached += 1
 		}
@@ -126,30 +127,41 @@ Command_Reader :: struct {
 	failure:    string,    // the CommandError a read or close returned, as ripgrep displays it
 }
 
-// CommandReaderBuilder::build; false when the spawn fails (the caller falls back to the file)
-command_reader_start :: proc(r: ^Command_Reader, c: ^Decompression_Command, path: string) -> bool {
-	argv := make([]string, len(c.args) + 2, context.temp_allocator)
-	argv[0] = c.bin
-	copy(argv[1:], c.args)
-	argv[len(argv) - 1] = path
-	child, ok := child_spawn(argv)
-	if !ok { return false }
+// CommandReaderBuilder::build: the command spawned with stdout and stderr piped (stdin from
+// the file when given), stderr read on a thread; "" or the spawn's io::Error text
+command_reader_start :: proc(r: ^Command_Reader, argv: []string, stdin: Maybe(Hay_File) = nil) -> string {
+	child, err := child_spawn(argv, stdin)
+	if err != "" { return err }
 	r^ = Command_Reader{child = child, open = true}
 	r.stderr_t = thread.create_and_start_with_poly_data(r, proc(r: ^Command_Reader) {
 		buf: [4096]u8
 		for {
-			n := child_read(r.child.stderr, buf[:]) or_break
-			if n == 0 { break }
+			n, e := child_read(r.child.stderr, buf[:])
+			if e != nil || n == 0 { break }
 			append(&r.stderr, ..buf[:n])
 		}
 	})
-	return true
+	return ""
 }
 
-// CommandReader::read
+// a decompression rule's command line: its program and flags, then the path
+decompression_argv :: proc(c: ^Decompression_Command, path: string) -> []string {
+	argv := make([]string, len(c.args) + 2, context.temp_allocator)
+	argv[0] = c.bin
+	copy(argv[1:], c.args)
+	argv[len(argv) - 1] = path
+	return argv
+}
+
+// CommandReader::read; an error (a failed read, or close's verdict at EOF) is left in failure
 command_reader_read :: proc(r: ^Command_Reader, buf: []u8) -> (n: int, err: os.Error) {
 	if !r.open { return 0, nil }
-	n = child_read(r.child.stdout, buf) or_return
+	n2, e := child_read(r.child.stdout, buf)
+	if msg, bad := e.?; bad {
+		r.failure = msg
+		return 0, os.General_Error.Invalid_Command
+	}
+	n = n2
 	if n == 0 {
 		r.eof = true
 		if !command_reader_close(r) { return 0, os.General_Error.Invalid_Command }
@@ -165,8 +177,8 @@ command_reader_close :: proc(r: ^Command_Reader) -> bool {
 	child_close_stdout(&r.child)
 	success, werr := child_wait(&r.child)
 	thread.join(r.stderr_t)
-	if werr != nil {
-		r.failure = os_error_message(werr)
+	if msg, bad := werr.?; bad {
+		r.failure = msg
 		return false
 	}
 	if success { return true }
@@ -203,27 +215,28 @@ command_error_stderr :: proc(bytes: []u8) -> string {
 	return strings.concatenate({"\n", div, "\n", msg, "\n", div}, context.temp_allocator)
 }
 
-// try_resolve_binary: on Windows the program is looked up in PATH as ripgrep does (a file that
-// is not a directory, then with .com and .exe when the name has no extension); elsewhere the
-// name is kept and the spawn searches PATH
-resolve_binary :: proc(prog: string) -> (string, bool) {
+// grep-cli's resolve_binary: on Windows the program is looked up in PATH unless absolute (a
+// file that is not a directory, then with .com and .exe when the name has no extension);
+// elsewhere the name is kept and the spawn searches PATH. "" or grep-cli's error
+resolve_binary :: proc(prog: string) -> (bin: string, err: string) {
 	when ODIN_OS != .Windows {
-		return prog, true
+		return prog, ""
 	} else {
+		if path_is_absolute(prog) { return prog, "" }
 		path, found := os.lookup_env("PATH", context.allocator)
-		if !found { return "", false }
+		if !found { return "", "system PATH environment variable not found" }
 		for dir in split_paths(path) {
 			if dir == "" { continue }
 			abs := path_join(dir, prog)
-			if is_exe(abs) { return abs, true }
-			if path_ext(abs) == "" {
+			if is_exe(abs) { return abs, "" }
+			if !has_extension(abs) {
 				for ext in ([]string{".com", ".exe"}) {
 					with := strings.concatenate({abs, ext})
-					if is_exe(with) { return with, true }
+					if is_exe(with) { return with, "" }
 				}
 			}
 		}
-		return "", false
+		return "", strings.concatenate({prog, ": could not find executable in PATH"})
 	}
 }
 
@@ -255,7 +268,103 @@ when ODIN_OS == .Windows {
 		return strings.concatenate({dir, "\\", name})
 	}
 
+	// Path::is_absolute: a prefix and a root (C:\ or C:/, or a UNC or verbatim prefix)
+	@(private="file")
+	path_is_absolute :: proc(p: string) -> bool {
+		if len(p) >= 3 && ((p[0] | 0x20) >= 'a' && (p[0] | 0x20) <= 'z') && p[1] == ':' && is_sep(p[2]) { return true }
+		return len(p) >= 2 && is_sep(p[0]) && is_sep(p[1])
+	}
+
+	@(private="file")
+	is_sep :: proc(b: u8) -> bool { return b == '/' || b == 0x5C }   // '/' or a backslash
+
+	// Path::extension is some: a '.' in the file name after its first byte (and not "..")
+	@(private="file")
+	has_extension :: proc(p: string) -> bool {
+		name := p
+		for i := len(p) - 1; i >= 0; i -= 1 {
+			if is_sep(p[i]) { name = p[i + 1:]; break }
+		}
+		if name == ".." { return false }
+		return strings.last_index_byte(name, '.') > 0
+	}
+
 	// Path::metadata, then !is_dir (src/decompress_windows.odin)
 	@(private="file")
 	is_exe :: proc(path: string) -> bool { return path_exists_not_dir(path) }
+}
+
+// The command as ripgrep's messages show it: Command's Debug, the program then each argument,
+// each an OsStr's Debug: in quotes, every character as char::escape_debug writes it (\0 \t \r
+// \n \\ \" escaped, a grapheme extended or unprintable character, General_Category Cc Cf Cs Co
+// Cn Zl Zp or a Zs other than the space, as \u{hex}), and on Unix each byte of invalid UTF-8
+// as \xNN (Utf8Chunks). The single quote is escaped on Windows only: the official 14.1.1
+// build's std escaped it (char::escape_debug), the std ripgrep builds with on Linux does not
+// (str's Debug, escape_single_quote off); both checked against the binaries.
+command_debug :: proc(argv: []string) -> string {
+	b: strings.Builder
+	strings.builder_init(&b, context.temp_allocator)
+	for a, i in argv {
+		if i > 0 { strings.write_byte(&b, ' ') }
+		strings.write_byte(&b, '"')
+		for j := 0; j < len(a); {
+			r, size := utf8.decode_rune(a[j:])
+			if r == utf8.RUNE_ERROR && size <= 1 {
+				n := max(1, utf8_decode_lossy_len(transmute([]u8)a[j:]))
+				for x in transmute([]u8)a[j:j + n] {
+					strings.write_string(&b, `\x`)
+					fmt.sbprintf(&b, "%02X", x)
+				}
+				j += n
+				continue
+			}
+			j += size
+			switch r {
+			case 0: strings.write_string(&b, `\0`)
+			case '\t': strings.write_string(&b, `\t`)
+			case '\r': strings.write_string(&b, `\r`)
+			case '\n': strings.write_string(&b, `\n`)
+			case 0x5C: strings.write_string(&b, `\\`)
+			case '"': strings.write_string(&b, `\"`)
+			case:
+				if r == 0x27 && ODIN_OS == .Windows {
+					strings.write_string(&b, `\'`)
+				} else if rune_in_table(UT_PROPERTY_BOOL_RANGES[:], UT_PROPERTY_BOOL[:], "Grapheme_Extend", r) || !rune_is_printable(r) {
+					strings.write_string(&b, `\u{`)
+					fmt.sbprintf(&b, "%x", r)
+					strings.write_byte(&b, '}')
+				} else {
+					strings.write_rune(&b, r)
+				}
+			}
+		}
+		strings.write_byte(&b, '"')
+	}
+	return strings.to_string(b)
+}
+
+@(private="file")
+rune_in_table :: proc(ranges: [][2]rune, index: []Unicode_Named, name: string, r: rune) -> bool {
+	for e in index {
+		if e.name != name { continue }
+		rs := ranges[e.start:e.start + e.count]
+		lo, hi := 0, len(rs)
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if r < rs[mid][0] { hi = mid } else if r > rs[mid][1] { lo = mid + 1 } else { return true }
+		}
+		return false
+	}
+	return false
+}
+
+// core::unicode::printable's verdict, from the categories its generator leaves out
+@(private="file")
+rune_is_printable :: proc(r: rune) -> bool {
+	if r >= 0x20 && r < 0x7F { return true }
+	if r < 0x20 || r == 0x7F { return false }
+	for gc in ([]string{"Control", "Format", "Surrogate", "Private_Use", "Unassigned", "Line_Separator", "Paragraph_Separator", "Space_Separator"}) {
+		if rune_in_table(UT_GENERAL_CATEGORY_RANGES[:], UT_GENERAL_CATEGORY[:], gc, r) { return false }
+	}
+	return true
 }

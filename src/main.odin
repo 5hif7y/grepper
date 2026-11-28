@@ -102,6 +102,15 @@ run :: proc(args: []string) -> int {
 			eprint_error(msg)
 			return 2
 		}
+		// search_worker's preprocessor: grep-cli's resolve_binary
+		if h.pre != "" {
+			bin, rerr := resolve_binary(h.pre)
+			if rerr != "" {
+				eprint_error(rerr)
+				return 2
+			}
+			h.pre_bin = bin
+		}
 		matched = run_walk(&h, &m, false)
 	case .Files:
 		matched = run_walk(&h, nil, true)

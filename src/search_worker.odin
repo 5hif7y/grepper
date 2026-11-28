@@ -164,6 +164,8 @@ worker_search :: proc(w: ^Worker, hay: Haystack) -> (has_match: bool, err: Maybe
 		if e := search_reader(w, Byte_Source{file = hay_stdin(), stdin_buf = w.stdin_buf}, &sink); e != nil {
 			return false, os_error_message(e)
 		}
+	} else if w.h.pre_bin != "" && should_preprocess(w.h, hay.path) {
+		if msg, bad := search_preprocessor(w, hay.path, &sink).?; bad { return false, msg }
 	} else if w.h.decomp == nil {
 		if msg, bad := search_file(w, hay.path, &sink).?; bad { return false, msg }
 	} else if c := decompression_command(w.h.decomp, hay.path); c != nil {
@@ -213,10 +215,40 @@ search_file :: proc(w: ^Worker, path: string, sink: ^Sink) -> Maybe(string) {
 	return nil
 }
 
+// should_preprocess: every file, or with --pre-glob those its globs do not ignore (an
+// Override, so a file no positive glob matches is not preprocessed)
+should_preprocess :: proc(h: ^Hi_Args, path: string) -> bool {
+	if h.pre_globs == nil { return true }
+	return override_matched(h.pre_globs, path, false) != .Ignore
+}
+
+// search_preprocessor: the preprocessor run with the path as its argument and the file as its
+// stdin, its stdout searched. A failed start and a failed search say so, with the command as
+// Debug shows it; close's own error (after a search that stopped early) is shown as it is
+search_preprocessor :: proc(w: ^Worker, path: string, sink: ^Sink) -> Maybe(string) {
+	f, e := hay_open(path)
+	if e != nil { return os_error_message(e) }
+	defer hay_close(f)
+	argv := []string{w.h.pre_bin, path}
+	r: Command_Reader
+	if err := command_reader_start(&r, argv, f); err != "" {
+		return strings.concatenate({"preprocessor command could not start: '", command_debug(argv), "': ", err}, context.temp_allocator)
+	}
+	defer command_reader_destroy(&r)
+	serr := search_reader(w, Byte_Source{cmd = &r}, sink)
+	closed := command_reader_close(&r)
+	if serr != nil {
+		msg := r.failure if serr == os.General_Error.Invalid_Command && r.failure != "" else os_error_message(serr)
+		return strings.concatenate({"preprocessor command failed: '", command_debug(argv), "': ", msg}, context.temp_allocator)
+	}
+	if !closed { return r.failure }
+	return nil
+}
+
 // search_decompress: the rule's command, or the file itself when the command does not spawn
 search_decompress :: proc(w: ^Worker, c: ^Decompression_Command, path: string, sink: ^Sink) -> Maybe(string) {
 	r: Command_Reader
-	if command_reader_start(&r, c, path) { return search_command(w, &r, sink) }
+	if command_reader_start(&r, decompression_argv(c, path)) == "" { return search_command(w, &r, sink) }
 	f, e := hay_open(path)
 	if e != nil { return os_error_message(e) }
 	defer hay_close(f)
@@ -254,7 +286,7 @@ search_decompress_by_magic :: proc(w: ^Worker, path: string, sink: ^Sink) -> May
 	src.header_len = n
 	if c := decompression_command_by_magic(w.h.decomp, src.header[:n]); c != nil {
 		r: Command_Reader
-		if command_reader_start(&r, c, path) {
+		if command_reader_start(&r, decompression_argv(c, path)) == "" {
 			hay_close(f)
 			return search_command(w, &r, sink)
 		}

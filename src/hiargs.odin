@@ -78,6 +78,9 @@ Hi_Args :: struct {
 	ignore_file:          [dynamic]string,
 	ignore_file_case_insensitive: bool,
 	overrides:            ^Gitignore,
+	pre:                  string,       // --pre as given
+	pre_bin:              string,       // resolved in main once the matcher is built (search_worker)
+	pre_globs:            ^Gitignore,   // --pre-glob: an Override rooted at the current directory
 	types:                Types,
 	max_depth:            Maybe(int),
 	max_filesize:         Maybe(u64),
@@ -92,7 +95,6 @@ Hi_Args :: struct {
 unsupported :: proc(low: ^Low_Args) -> string {
 	if low.mode.kind == .Generate { return "--generate" }
 	if low.encoding == .Some && !encoding_supported(low.encoding_value) { return "-E with a CJK encoding" }
-	if low.pre != "" { return "--pre" }
 	if low.engine != .Default { return "-P/--pcre2 and --engine" }
 	if low.hyperlink_format != "" { return "--hyperlink-format" }
 	return ""
@@ -343,6 +345,16 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
 		}
 		h.overrides = g
+	}
+	// preprocessor_globs: the same Override builder, its own globs
+	h.pre = low.pre
+	if len(low.pre_glob) > 0 {
+		cwd, _ := os.get_working_directory(context.allocator)
+		g := gitignore_new(cwd)
+		for glob in low.pre_glob {
+			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
+		}
+		h.pre_globs = g
 	}
 	return h, ""
 }

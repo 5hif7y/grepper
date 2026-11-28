@@ -2,6 +2,7 @@
 package grepper
 
 import "core:os"
+import "core:strings"
 
 // ripgrep's SearchWorker (crates/core/search.rs): one file (or stdin) searched with the
 // binary detection its origin calls for (explicit: convert; walked: quit), through the
@@ -163,34 +164,12 @@ worker_search :: proc(w: ^Worker, hay: Haystack) -> (has_match: bool, err: Maybe
 		if e := search_reader(w, Byte_Source{file = hay_stdin(), stdin_buf = w.stdin_buf}, &sink); e != nil {
 			return false, os_error_message(e)
 		}
+	} else if w.h.decomp == nil {
+		if msg, bad := search_file(w, hay.path, &sink).?; bad { return false, msg }
+	} else if c := decompression_command(w.h.decomp, hay.path); c != nil {
+		if msg, bad := search_decompress(w, c, hay.path, &sink).?; bad { return false, msg }
 	} else {
-		// search_file_maybe_path: a memory map when ripgrep would map (and the file maps);
-		// otherwise reads, 64 KiB at a time, or the whole file for multi line mode
-		f, e := hay_open(hay.path)
-		if e != nil { return false, os_error_message(e) }
-		defer hay_close(f)
-		mapped := false
-		if w.searcher.mmap {
-			if mp, ok := map_file(f); ok {
-				mapped = true
-				defer unmap_file(&mp)
-				if slice_needs_transcoding(w.searcher.encoding, w.searcher.bom_sniffing, mp.data) {
-					// search_slice hands the slice to search_reader
-					if re := search_reader(w, Byte_Source{data = mp.data, is_slice = true}, &sink); re != nil {
-						return false, os_error_message(re)
-					}
-				} else if multi_line_with_matcher(&w.searcher, &w.m) {
-					multi_line_search(&w.searcher, &w.m, mp.data, &sink)
-				} else {
-					slice_by_line(&w.searcher, &w.m, mp.data, &sink)
-				}
-			}
-		}
-		if !mapped {
-			if re := search_reader(w, Byte_Source{file = f}, &sink); re != nil {
-				return false, os_error_message(re)
-			}
-		}
+		if msg, bad := search_decompress_by_magic(w, hay.path, &sink).?; bad { return false, msg }
 	}
 	switch w.kind {
 	case .Standard:
@@ -204,6 +183,90 @@ worker_search :: proc(w: ^Worker, hay: Haystack) -> (has_match: bool, err: Maybe
 		return json_has_match(&json_sink), nil
 	}
 	return false, nil
+}
+
+// search_file_maybe_path: a memory map when ripgrep would map (and the file maps); otherwise
+// reads, 64 KiB at a time, or the whole file for multi line mode
+search_file :: proc(w: ^Worker, path: string, sink: ^Sink) -> Maybe(string) {
+	f, e := hay_open(path)
+	if e != nil { return os_error_message(e) }
+	defer hay_close(f)
+	if w.searcher.mmap {
+		if mp, ok := map_file(f); ok {
+			defer unmap_file(&mp)
+			if slice_needs_transcoding(w.searcher.encoding, w.searcher.bom_sniffing, mp.data) {
+				// search_slice hands the slice to search_reader
+				if re := search_reader(w, Byte_Source{data = mp.data, is_slice = true}, sink); re != nil {
+					return os_error_message(re)
+				}
+			} else if multi_line_with_matcher(&w.searcher, &w.m) {
+				multi_line_search(&w.searcher, &w.m, mp.data, sink)
+			} else {
+				slice_by_line(&w.searcher, &w.m, mp.data, sink)
+			}
+			return nil
+		}
+	}
+	if re := search_reader(w, Byte_Source{file = f}, sink); re != nil {
+		return os_error_message(re)
+	}
+	return nil
+}
+
+// search_decompress: the rule's command, or the file itself when the command does not spawn
+search_decompress :: proc(w: ^Worker, c: ^Decompression_Command, path: string, sink: ^Sink) -> Maybe(string) {
+	r: Command_Reader
+	if command_reader_start(&r, c, path) { return search_command(w, &r, sink) }
+	f, e := hay_open(path)
+	if e != nil { return os_error_message(e) }
+	defer hay_close(f)
+	if re := search_reader(w, Byte_Source{file = f}, sink); re != nil { return os_error_message(re) }
+	return nil
+}
+
+// the search through a command, then close: the search's error first, then close's
+@(private="file")
+search_command :: proc(w: ^Worker, r: ^Command_Reader, sink: ^Sink) -> Maybe(string) {
+	defer command_reader_destroy(r)
+	err := search_reader(w, Byte_Source{cmd = r}, sink)
+	closed := command_reader_close(r)
+	if err != nil {
+		if err == os.General_Error.Invalid_Command && r.failure != "" { return r.failure }
+		return os_error_message(err)
+	}
+	if !closed { return r.failure }
+	return nil
+}
+
+// search_decompress_by_magic (ripgrep 16.0.0, #3342): the first 8 bytes (one read) pick a
+// rule by magic number; with none, or when its command does not spawn, the file is read as it
+// is, those bytes first
+search_decompress_by_magic :: proc(w: ^Worker, path: string, sink: ^Sink) -> Maybe(string) {
+	if !decompression_has_magic_rules(w.h.decomp) { return search_file(w, path, sink) }
+	f, e := hay_open(path)
+	if e != nil { return magic_error(path, e) }
+	src := Byte_Source{file = f}
+	n, re := hay_read(f, src.header[:])
+	if re != nil && re != .EOF {
+		hay_close(f)
+		return magic_error(path, re)
+	}
+	src.header_len = n
+	if c := decompression_command_by_magic(w.h.decomp, src.header[:n]); c != nil {
+		r: Command_Reader
+		if command_reader_start(&r, c, path) {
+			hay_close(f)
+			return search_command(w, &r, sink)
+		}
+	}
+	defer hay_close(f)
+	if err := search_reader(w, src, sink); err != nil { return os_error_message(err) }
+	return nil
+}
+
+@(private="file")
+magic_error :: proc(path: string, e: os.Error) -> string {
+	return strings.concatenate({"decompression reader could not be built for '", path, "': ", os_error_message(e)}, context.temp_allocator)
 }
 
 // a message close to Rust's io::Error display for what Odin's os reports

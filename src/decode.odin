@@ -28,6 +28,12 @@ Byte_Source :: struct {
 	// nothing is buffered
 	stdin_buf: []u8,
 	bpos, bfilled: int,
+	// -z: a decompression command's stdout (src/decompress.odin), or a file whose first bytes
+	// were read to look for a magic number, handed out alone by the first read (PassthruReader)
+	cmd:        ^Command_Reader,
+	header:     [8]u8,
+	header_len: int,
+	header_pos: int,
 }
 
 // std::sys::stdio's STDIN_BUF_SIZE: on Windows MAX_BUFFER_SIZE / 2 * 3 (room for a console's
@@ -43,6 +49,13 @@ source_read :: proc(s: ^Byte_Source, buf: []u8) -> (n: int, err: os.Error) {
 		return n, nil
 	}
 	if len(buf) == 0 { return 0, nil }
+	if s.cmd != nil { return command_reader_read(s.cmd, buf) }
+	if s.header_pos < s.header_len {
+		n = min(len(buf), s.header_len - s.header_pos)
+		copy(buf[:n], s.header[s.header_pos:s.header_pos + n])
+		s.header_pos += n
+		return n, nil
+	}
 	if s.stdin_buf != nil {
 		// BufReader::read
 		if s.bpos >= s.bfilled && len(buf) >= len(s.stdin_buf) {

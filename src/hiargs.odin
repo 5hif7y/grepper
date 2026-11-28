@@ -51,6 +51,7 @@ Hi_Args :: struct {
 	mmap:                 bool,
 	encoding:             Encoding_Mode,   // -E: auto (BOM sniffing), a label, or none
 	encoding_value:       Encoding,        // the label's, with .Some
+	decomp:               ^Decompression_Matcher,   // -z: the rules whose tools resolve
 	multiline:            bool,
 	no_ignore_dot:        bool,
 	no_ignore_exclude:    bool,
@@ -91,7 +92,6 @@ Hi_Args :: struct {
 unsupported :: proc(low: ^Low_Args) -> string {
 	if low.mode.kind == .Generate { return "--generate" }
 	if low.encoding == .Some && !encoding_supported(low.encoding_value) { return "-E with a CJK encoding" }
-	if low.search_zip { return "-z/--search-zip" }
 	if low.pre != "" { return "--pre" }
 	if low.engine != .Default { return "-P/--pcre2 and --engine" }
 	if low.hyperlink_format != "" { return "--hyperlink-format" }
@@ -279,6 +279,10 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	h.max_columns_preview = low.max_columns_preview
 	h.encoding = low.encoding
 	h.encoding_value = low.encoding_value
+	if low.search_zip {
+		h.decomp = new(Decompression_Matcher)
+		h.decomp^ = decompression_matcher_new()
+	}
 	h.max_count = low.max_count
 	h.multiline = low.multiline
 	h.no_ignore_dot = low.no_ignore_dot

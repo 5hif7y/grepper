@@ -205,7 +205,13 @@ build_matcher :: proc(h: ^Hi_Args) -> (m: Matcher, err: Maybe(string)) {
 	case .Word: hir = into_word(hir, !h.no_unicode)
 	case .None:
 	}
+	nfa_size_limit = h.regex_size_limit
 	m = matcher_from_hir(hir)
+	nfa_size_limit = -1
+	if m.size_exceeded {
+		// grep-regex's Error::regex for a BuildError with a size limit
+		return m, fmt.tprintf("compiled regex exceeds size limit of %d", h.regex_size_limit)
+	}
 	// ripgrep gives the matcher no line terminator in multi line mode, and so no fast line
 	// regex either
 	if h.multiline { m.line_term = false } else { matcher_add_fast_line(&m, hir) }

@@ -244,6 +244,10 @@ CASES = [
     ("utf-8 bom", ["-n", "-b", "^alpha", "utf8bom.txt"]),
     ("utf-8 bom, read", ["--no-mmap", "-n", "^alpha", "utf8bom.txt"]),
     ("no encoding", ["-E", "none", "-c", "a", "utf16le.txt"]),
+    ("size limit", ["--regex-size-limit", "100", "-c", "\\w", "plain.txt"]),
+    ("size limit, human", ["--regex-size-limit", "1M", "-c", "\\w+", "plain.txt"]),
+    ("size limit, literals build no NFA", ["--regex-size-limit", "0", "-c", "alpha|gamma", "plain.txt"]),
+    ("size limit by default", ["-c", "\\w{10000}", "plain.txt"]),
     # -E: a label for every search, a BOM overriding it (a UTF-8 BOM leaves it in place)
     ("explicit latin1", ["-E", "latin1", "-n", "-b", ".", "highbytes.txt"]),
     ("explicit utf-8 replaces invalid bytes", ["-E", "utf-8", "-n", "\\x{FFFD}", "highbytes.txt"]),

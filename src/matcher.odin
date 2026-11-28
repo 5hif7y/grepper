@@ -15,6 +15,7 @@ Meta_Strategy :: enum { Core, Reverse_Anchored, Reverse_Suffix, Reverse_Inner }
 
 Matcher :: struct {
 	kind:     Matcher_Kind,
+	size_exceeded: bool,   // an NFA of Core::new would pass --regex-size-limit (nothing else built)
 	// grep-regex's line_terminator(): whether the searcher may run the regex over many lines
 	// at once (the fast line path). Not when it holds a haystack anchor, `\A` or `\z`,
 	// which would then match at the buffer's ends instead of each line's.
@@ -189,8 +190,17 @@ matcher_add_fast_line :: proc(m: ^Matcher, h: ^Hir) {
 	if p, ok := prefilter_new(needles); ok { m.fast_line = p }
 }
 
+// grep-regex's size_limit for the NFAs the meta engine's Core builds (--regex-size-limit,
+// 100 MiB by default); -1 checks nothing (matchers built inside grepper's own code)
+nfa_size_limit := -1
+
 matcher_pike :: proc(h: ^Hir, pre: ^Prefilter) -> (m: Matcher) {
 	m.kind = .Pike
+	// Core::new: the forward NFA, then the reverse one, each under the limit
+	if nfa_size_limit >= 0 && nfa_pair_exceeds_size_limit(h, nfa_size_limit) {
+		m.size_exceeded = true
+		return
+	}
 	m.line_term = !look_set_contains_anchor_haystack(h.props.look_set)
 	m.non_matching = non_matching_bytes(h)
 	m.nfa = new(Rx_NFA)

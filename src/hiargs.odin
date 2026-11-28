@@ -78,6 +78,7 @@ Hi_Args :: struct {
 	ignore_file:          [dynamic]string,
 	ignore_file_case_insensitive: bool,
 	overrides:            ^Gitignore,
+	regex_size_limit:     int,          // grep-regex's size_limit: --regex-size-limit, or 100 MiB
 	pre:                  string,       // --pre as given
 	pre_bin:              string,       // resolved in main once the matcher is built (search_worker)
 	pre_globs:            ^Gitignore,   // --pre-glob: an Override rooted at the current directory
@@ -348,6 +349,8 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	}
 	// preprocessor_globs: the same Override builder, its own globs
 	h.pre = low.pre
+	h.regex_size_limit = 100 * (1 << 20)
+	if n, has := low.regex_size_limit.?; has { h.regex_size_limit = int(min(n, u64(max(int)))) }
 	if len(low.pre_glob) > 0 {
 		cwd, _ := os.get_working_directory(context.allocator)
 		g := gitignore_new(cwd)

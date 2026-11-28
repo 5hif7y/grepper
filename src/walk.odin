@@ -8,6 +8,7 @@ import "core:sync"
 import "core:sync/chan"
 import "core:thread"
 import "core:time"
+import "core:unicode/utf8"
 
 // The walk and the searches over it (ripgrep's main.rs search / search_parallel / files /
 // files_parallel): the directories are walked (gitignore rules, hidden entries, symlinks
@@ -39,10 +40,25 @@ err_message :: proc(sh: ^Shared, parts: ..string) {
 	if sh.h.no_messages { return }
 	b: strings.Builder
 	strings.write_string(&b, "grepper: ")
-	for p in parts { strings.write_string(&b, p) }
+	for p in parts { write_lossy(&b, p) }
 	strings.write_byte(&b, '\n')
 	os.write(os.stderr, b.buf[:])
 	strings.builder_destroy(&b)
+}
+
+// String::from_utf8_lossy, as every ripgrep message is a String (paths through Path::display):
+// each maximal invalid prefix becomes one U+FFFD
+write_lossy :: proc(b: ^strings.Builder, s: string) {
+	for i := 0; i < len(s); {
+		r, size := utf8.decode_rune(s[i:])
+		if r == utf8.RUNE_ERROR && size <= 1 {
+			strings.write_string(b, "�")
+			i += max(1, utf8_decode_lossy_len(transmute([]u8)s[i:]))
+			continue
+		}
+		strings.write_string(b, s[i:i + size])
+		i += size
+	}
 }
 
 write_stdout :: proc(b: []u8) {

@@ -26,7 +26,10 @@ main :: proc() {
 }
 
 eprint_error :: proc(msg: string) {
-	fmt.eprintfln("grepper: %s", msg)
+	b: strings.Builder
+	strings.builder_init(&b, context.temp_allocator)
+	write_lossy(&b, msg)
+	fmt.eprintfln("grepper: %s", strings.to_string(b))
 }
 
 // ripgrep's config file: RIPGREP_CONFIG_PATH, one argument per line, blank lines and lines

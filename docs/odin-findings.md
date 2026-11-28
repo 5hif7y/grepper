@@ -113,3 +113,9 @@ Rust's std makes only the child's end inheritable, during `CreateProcessW` alone
 quotes exactly for a space, a tab or an empty argument; so an empty argument is lost and one
 with a tab is split in two. To reproduce (an early
 close against a child writing more than the pipe holds) before anything is reported.
+
+On Linux, `_process_start` (`core/os/process_linux.odin`) checks a program given by path with
+`access(X_OK)` before forking and returns `.Not_Exist` when it fails, so a file without the
+execute bit, or a directory, is reported as missing; std reports the errno of the failed exec
+("Permission denied (os error 13)"). Seen while porting `--pre`, whose messages show that
+text; grepper spawns with `posix_spawnp` instead (`src/decompress_other.odin`, e03eee2).

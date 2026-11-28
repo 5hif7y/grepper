@@ -93,3 +93,23 @@ the frame's load and 25 % of the step loop on the slice copy; with whole-word fr
 slices passed as pointer and length, `--dfa-size-limit 1K -c '\w{30}'` over 4 MiB went from
 549 to 354 ms on Linux (430eced). rustc's code for the same loop does not show it. A cost,
 not a wrong result; to compare with Clang on the equivalent C before reporting anything.
+
+## 10. On Windows, `os.pipe` makes both ends inheritable, and `os.process_start` inherits all
+
+`_pipe` (`core/os/pipe_windows.odin`) calls `CreatePipe` with `bInheritHandle = true`, so the
+read end is inheritable as well as the write end, and `_process_start`
+(`core/os/process_windows.odin`) calls `CreateProcessW` with `bInheritHandles = true`, which
+hands the child every inheritable handle of the process. Two consequences, read from the
+source (not reproduced yet):
+- a child whose stdout is a pipe from `os.pipe` also holds that pipe's read end; if the parent
+  closes its read end before EOF (a search that stops early), the pipe stays open, the child's
+  writes block once it fills, and a wait on the child never returns;
+- two children spawned at the same time from different threads inherit each other's ends, so
+  one's reader sees EOF only when the other child also exits.
+Rust's std makes only the child's end inheritable, during `CreateProcessW` alone, under a lock
+(`library/std/src/sys/process/windows/child_pipe.rs`); grepper's `-z` spawns that way
+(`src/decompress_windows.odin`, 1864acb). Also seen: `_build_command_line` quotes an argument that holds a space or any of
+`()[]{}^=;!'+,\`~"`, but not one that is empty or holds a tab, where std's `make_command_line`
+quotes exactly for a space, a tab or an empty argument; so an empty argument is lost and one
+with a tab is split in two. To reproduce (an early
+close against a child writing more than the pipe holds) before anything is reported.

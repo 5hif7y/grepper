@@ -85,7 +85,7 @@ Status: `done`, `partial` (what is missing is said), `todo`.
 
 | Feature | Flags | Status |
 |---|---|---|
-| BOM sniffing, UTF-16 transcoding, explicit encodings | `-E` | todo; needs an NVOL UTF-16 to UTF-8 kernel |
+| BOM sniffing, UTF-16 transcoding, explicit encodings | `-E` | partial: BOM sniffing and UTF-16 (`-E auto`, `-E none`) through encoding_rs_io's reader, ported read for read (`src/decode.odin`, `src/encoding.odin`); the `-E` labels next. Scalar, level with rg (100 MB of UTF-16, `-c`: 210 ms, rg 212); an NVOL kernel can beat it later (G2) |
 | decompression through external tools | `-z` | todo |
 | preprocessors | `--pre --pre-glob` | todo |
 
@@ -195,7 +195,7 @@ since the previous list are under "Done" at the end, with their commits.
 
 | # | Item | Flags | NVOL |
 |---|---|---|---|
-| F2 | encodings: BOM sniffing, UTF-16 to UTF-8, the WHATWG labels encoding_rs knows | `-E` | new: UTF-16 to UTF-8 transcoding; new: full UTF-8 validation (NVOL item 36, Keiser-Lemire, also for `--json`'s text check); has: `first_non_ascii` for the ASCII fast path |
+| F2 | encodings. Done: BOM sniffing and UTF-16 (0ad3a36). Left: the WHATWG labels of `-E` and their decoders (encoding_rs 0.8.34: UTF-8, the single-byte encodings, x-user-defined, then the CJK ones: gb18030/GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, with data.rs's index tables) | `-E` | later, to beat rg: UTF-16 to UTF-8 transcoding (G2); full UTF-8 validation (NVOL item 36, also for `--json`'s text check); has: `first_non_ascii` for the ASCII fast path |
 | F3 | decompression through external tools, with #3342 (magic numbers) and #3222 (flags apart from paths) | `-z` | none |
 | F4 | preprocessors | `--pre --pre-glob` | none |
 | F5 | the regex size limit, and `--engine` | `--regex-size-limit --engine` | none |

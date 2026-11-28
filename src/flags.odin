@@ -89,6 +89,7 @@ Low_Args :: struct {
 	dfa_size_limit:       Maybe(u64),
 	encoding:             Encoding_Mode,
 	encoding_label:       string,
+	encoding_value:       Encoding,
 	engine:               Engine_Choice,
 	field_context_separator: string,
 	field_match_separator: string,
@@ -345,9 +346,12 @@ FLAGS := [?]Flag{
 		case "auto": a.encoding = .Auto
 		case "none": a.encoding = .Disabled
 		case:
-			// the label is checked when -E is ported (hi_from_low refuses it until then)
+			// grep-searcher's Encoding::new: a WHATWG label, the replacement encoding refused
+			enc, ok := encoding_for_label_no_replacement(v.value)
+			if !ok { return strings.concatenate({"grep config error: unknown encoding: ", v.value}) }
 			a.encoding = .Some
 			a.encoding_label = v.value
+			a.encoding_value = enc
 		}
 		return nil
 	}},

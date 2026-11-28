@@ -50,6 +50,7 @@ Hi_Args :: struct {
 	max_count:            Maybe(u64),
 	mmap:                 bool,
 	encoding:             Encoding_Mode,   // -E: auto (BOM sniffing), a label, or none
+	encoding_value:       Encoding,        // the label's, with .Some
 	multiline:            bool,
 	no_ignore_dot:        bool,
 	no_ignore_exclude:    bool,
@@ -89,7 +90,7 @@ Hi_Args :: struct {
 // What grepper does not do yet: an error, never a silently different search.
 unsupported :: proc(low: ^Low_Args) -> string {
 	if low.mode.kind == .Generate { return "--generate" }
-	if low.encoding == .Some { return "-E/--encoding" }   // the labels come next (F2b)
+	if low.encoding == .Some && !encoding_supported(low.encoding_value) { return "-E with a CJK encoding" }
 	if low.search_zip { return "-z/--search-zip" }
 	if low.pre != "" { return "--pre" }
 	if low.engine != .Default { return "-P/--pcre2 and --engine" }
@@ -277,6 +278,7 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	h.max_columns = low.max_columns
 	h.max_columns_preview = low.max_columns_preview
 	h.encoding = low.encoding
+	h.encoding_value = low.encoding_value
 	h.max_count = low.max_count
 	h.multiline = low.multiline
 	h.no_ignore_dot = low.no_ignore_dot

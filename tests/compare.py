@@ -32,6 +32,8 @@ FILES = {
     "utf16be.txt": b"\xfe\xff" + "alpha\nbeta alpha\n".encode("utf-16-be"),
     "bom_only.txt": b"\xff\xfe",
     "utf8bom.txt": b"\xef\xbb\xbfalpha one\nalpha two\n",
+    # every high byte, and broken UTF-8, for -E
+    "highbytes.txt": bytes(range(0x80, 0x100)) + b"\nalpha \xc3\xa9 \xc3 \xe2\x82 \xed\xa0\x80 \xf4\x90\x80\x80 x\n",
     "graphemes.txt":"éé\U0001f469‍\U0001f4bb needle ë needle\n".encode()
     + "flag \U0001f1fa\U0001f1f8\U0001f1e6\U0001f1fa x 각 ؀a needle\n".encode()
     + b"ab\r\n \t abc needle\n"
@@ -235,6 +237,15 @@ CASES = [
     ("utf-8 bom", ["-n", "-b", "^alpha", "utf8bom.txt"]),
     ("utf-8 bom, read", ["--no-mmap", "-n", "^alpha", "utf8bom.txt"]),
     ("no encoding", ["-E", "none", "-c", "a", "utf16le.txt"]),
+    # -E: a label for every search, a BOM overriding it (a UTF-8 BOM leaves it in place)
+    ("explicit latin1", ["-E", "latin1", "-n", "-b", ".", "highbytes.txt"]),
+    ("explicit utf-8 replaces invalid bytes", ["-E", "utf-8", "-n", "\\x{FFFD}", "highbytes.txt"]),
+    ("explicit koi8-r, read", ["--no-mmap", "-E", "KOI8-R", "-c", ".", "highbytes.txt"]),
+    ("explicit x-user-defined", ["-E", "x-user-defined", "-o", "[\\x{F780}-\\x{F7FF}]+", "highbytes.txt"]),
+    ("explicit encoding, utf-16 bom overrides", ["-E", "windows-1252", "-c", "alpha", "utf16le.txt"]),
+    ("explicit encoding, utf-8 bom kept out", ["-E", "iso-8859-7", "-n", ".", "utf8bom.txt"]),
+    ("unknown encoding", ["-E", "foo", "x", "plain.txt"]),
+    ("replacement is no encoding", ["-E", "replacement", "x", "plain.txt"]),
     ("utf-16 in a walk", ["-c", "-g", "utf16*", "alpha"]),
     ("max columns preview, matches", ["-M", "9", "--max-columns-preview", "--color", "always", "-e", "needle|e", "graphemes.txt"]),
     ("max columns preview, one more match", ["-M", "2", "--max-columns-preview", "-r", "R", "-e", "c", "graphemes.txt"]),

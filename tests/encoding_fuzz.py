@@ -17,6 +17,7 @@ usage: python tests/encoding_fuzz.py [--seed N] [-n N] [--grepper PATH] [--rg PA
 import argparse
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -66,6 +67,30 @@ def encode(rnd, text):
     return (b"\xef\xbb\xbf" if kind == "u8bom" else b"") + data
 
 
+PORTED = {"Single_Byte", "Utf8", "Utf16Le", "Utf16Be", "User_Defined"}
+
+
+def supported_labels():
+    """The labels of the encodings grepper decodes, from src/encoding_data.odin."""
+    src = open(os.path.join(ROOT, "src", "encoding_data.odin"), encoding="utf-8").read()
+    labels = re.findall(r'"([^"]*)"', re.search(r"LABELS_SORTED := \[\d+\]string\{(.*?)\n\}", src, re.S).group(1))
+    encs = re.findall(r"\.(\w+),", re.search(r"ENCODINGS_IN_LABEL_SORT := \[\d+\]Encoding\{(.*?)\n\}", src, re.S).group(1))
+    variant = dict(re.findall(r"\t\.(\w+) = \.(\w+),", re.search(r"ENCODING_VARIANT := \[Encoding\]Encoding_Variant\{(.*?)\n\}", src, re.S).group(1)))
+    return [l for l, e in zip(labels, encs) if variant[e] in PORTED]
+
+
+def gen_bytes(rnd):
+    """Text with bytes no decoder takes as they are: high bytes, broken UTF-8, NULs."""
+    out = bytearray()
+    if rnd.random() < 0.2:
+        out += rnd.choice([b"\xff\xfe", b"\xfe\xff", b"\xef\xbb\xbf"])
+    pieces = [b"alpha ", b"beta\n", b"gamma\r\n", b"x", "été".encode(), b"\xe9t\xe9", b"\x80", b"\xff",
+              b"\xc3", b"\xe2\x82", b"\xf0\x9f\x98", b"\xed\xa0\x80", b"a\x00", b"\x8d\x90\x9d", b"\n"]
+    for _ in range(rnd.randint(1, 4000 if rnd.random() < 0.3 else 200)):
+        out += rnd.choice(pieces)
+    return bytes(out)
+
+
 def run(exe, args, inp, cwd):
     r = subprocess.run([exe, *args], input=inp, capture_output=True, cwd=cwd, timeout=60)
     return r.returncode, r.stdout
@@ -85,13 +110,22 @@ def main():
         sub = os.path.join(tmp, "d")
         os.mkdir(sub)
         path = os.path.join(sub, "h.txt")
+        labels = supported_labels()
         for k in range(a.n):
-            data = encode(rnd, gen_text(rnd))
+            explicit = []
+            if rnd.random() < 0.4:
+                # -E: one of the ported encodings by one of its labels, over bytes it may
+                # reject (high bytes, broken UTF-8 and UTF-16), sometimes after a BOM
+                label = rnd.choice(labels)
+                explicit = ["-E", rnd.choice([label, label.upper(), " " + label + "\t"])]
+                data = gen_bytes(rnd)
+            else:
+                data = encode(rnd, gen_text(rnd))
             with open(path, "wb") as f:
                 f.write(data)
             for _ in range(6):
-                extra = rnd.choice([[], ["-n", "-b"], ["-c"], ["-U"], ["--binary"], ["-a"], ["-E", "none"],
-                                    ["-C1", "-n"], ["-o", "-b"], ["-U", "-c"], ["-v", "-c"]])
+                extra = explicit + rnd.choice([[], ["-n", "-b"], ["-c"], ["-U"], ["--binary"], ["-a"], ["-E", "none"],
+                                               ["-C1", "-n"], ["-o", "-b"], ["-U", "-c"], ["-v", "-c"]])
                 pat = rnd.choice(["alpha", "été", "\U0001f600", "\\x{FFFD}", "^\\x{FEFF}", "x$", "beta|gamma"])
                 how = rnd.choice(["arg", "nommap", "stdin", "dir"])
                 inp = None

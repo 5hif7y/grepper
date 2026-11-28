@@ -52,6 +52,7 @@ worker_new :: proc(h: ^Hi_Args, m: ^Matcher) -> (w: Worker) {
 		mmap = h.mmap,
 		bom_sniffing = h.encoding != .Disabled,
 	}
+	if h.encoding == .Some { w.searcher.encoding = h.encoding_value }
 	w.decode_buf = make([]u8, DECODE_BUFFER_SIZE)
 	w.stdin_buf = make([]u8, STDIN_BUF_SIZE)
 	if !h.passthru {

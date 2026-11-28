@@ -67,7 +67,7 @@ def encode(rnd, text):
     return (b"\xef\xbb\xbf" if kind == "u8bom" else b"") + data
 
 
-PORTED = {"Single_Byte", "Utf8", "Utf16Le", "Utf16Be", "User_Defined"}
+PORTED = {"Single_Byte", "Utf8", "Utf16Le", "Utf16Be", "User_Defined", "Gbk", "Gb18030", "Big5", "Euc_Jp", "Iso2022Jp", "Shift_Jis", "Euc_Kr"}
 
 
 def supported_labels():
@@ -79,8 +79,35 @@ def supported_labels():
     return [l for l, e in zip(labels, encs) if variant[e] in PORTED]
 
 
+CJK_TEXT = ("中文文字 日本語のテキスト ｶﾀｶﾅ "
+            "한국어 繁體中文 € ¥ ① 　 alpha \U00020000 龥一 "
+            "ⅰⅠ ～ 〜 ∥ été\n")
+# whole ranges and the edges of the tables: every hiragana and katakana, half-width katakana,
+# characters gb18030 encodes in four bytes, CP949's extended Hangul, Big5's combining pairs
+CJK_TEXT += " ".join([
+    "".join(chr(c) for c in range(0x3041, 0x3097)), "".join(chr(c) for c in range(0x30A1, 0x30F7)),
+    "".join(chr(c) for c in range(0xFF61, 0xFFA0)), "ĀĂʰༀሀᐁﷲ\u0080¥㐀￦",
+    "갂갃듻힣", "Ê̄Ê̌ê̄ê̌", "Ⅰⅹ≒㈱﨎鶴",
+    "～￢―∥・¶Аяα─╋", "\U00026258",
+]) + "\n"
+CJK_CODECS = ["gb18030", "gbk", "big5", "big5hkscs", "euc_jp", "iso2022_jp", "shift_jis", "cp932", "euc_kr", "cp949"]
+CJK_LABEL = {"gb18030": "gb18030", "gbk": "gbk", "big5": "big5", "big5hkscs": "big5-hkscs", "euc_jp": "euc-jp",
+             "iso2022_jp": "iso-2022-jp", "shift_jis": "shift_jis", "cp932": "windows-31j", "euc_kr": "euc-kr",
+             "cp949": "windows-949"}
+
+
 def gen_bytes(rnd):
-    """Text with bytes no decoder takes as they are: high bytes, broken UTF-8, NULs."""
+    """Text with bytes no decoder takes as they are: high bytes, broken UTF-8, NULs; or CJK
+    text in one of the CJK encodings (under any label, so mismatches reach the error paths),
+    with some bytes broken."""
+    if rnd.random() < 0.5:
+        codec = rnd.choice(CJK_CODECS)
+        text = "".join(rnd.choice(CJK_TEXT.split(" ")) + rnd.choice([" ", "\n", ""]) for _ in range(rnd.randint(1, 3000)))
+        data = bytearray(text.encode(codec, "ignore"))
+        for _ in range(rnd.randint(0, 4)):
+            if data:
+                data[rnd.randrange(len(data))] = rnd.choice([0x80, 0xFF, 0x8E, 0x8F, 0x1B, 0x30, 0x7F, 0xA1, 0x0A])
+        return bytes(data)
     out = bytearray()
     if rnd.random() < 0.2:
         out += rnd.choice([b"\xff\xfe", b"\xfe\xff", b"\xef\xbb\xbf"])
@@ -117,8 +144,14 @@ def main():
                 # -E: one of the ported encodings by one of its labels, over bytes it may
                 # reject (high bytes, broken UTF-8 and UTF-16), sometimes after a BOM
                 label = rnd.choice(labels)
-                explicit = ["-E", rnd.choice([label, label.upper(), " " + label + "\t"])]
                 data = gen_bytes(rnd)
+                if rnd.random() < 0.5:
+                    # CJK text under its own label: the decoders' well-formed paths
+                    codec = rnd.choice(CJK_CODECS)
+                    label = CJK_LABEL[codec]
+                    text = "".join(rnd.choice(CJK_TEXT.split(" ")) + rnd.choice([" ", "\n", ""]) for _ in range(rnd.randint(1, 3000)))
+                    data = text.encode(codec, "ignore")
+                explicit = ["-E", rnd.choice([label, label.upper(), " " + label + "\t"])]
             else:
                 data = encode(rnd, gen_text(rnd))
             with open(path, "wb") as f:

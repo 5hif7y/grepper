@@ -113,6 +113,7 @@ Decoder :: struct {
 	utf16:    Utf16_State,
 	utf8:     Utf8_State,
 	single:   ^[128]u16,      // SingleByteDecoder's table
+	cjk:      Cjk_State,      // the CJK decoders' (src/encoding_cjk.odin)
 }
 
 @(private="file")
@@ -121,6 +122,7 @@ variant_reset :: proc(d: ^Decoder, enc: Encoding) {
 	d.utf16 = {be = enc == .UTF_16BE}
 	d.utf8 = {lower_boundary = 0x80, upper_boundary = 0xBF}
 	d.single = single_byte_table(enc)
+	d.cjk = {}
 }
 
 // Encoding::new_decoder_with_bom_removal: a BOM of this encoding at the start is removed
@@ -297,18 +299,22 @@ variant_decode :: proc(d: ^Decoder, src: []u8, dst: []u8, last: bool) -> (Decode
 	case .Utf8:              return utf8_decode(&d.utf8, src, dst, last)
 	case .Single_Byte:       return single_byte_decode(d.single, src, dst)
 	case .User_Defined:      return user_defined_decode(src, dst)
-	case .Gbk, .Gb18030, .Big5, .Euc_Jp, .Iso2022Jp, .Shift_Jis, .Euc_Kr, .Replacement:
-		panic("this encoding's decoder is not ported yet (-E refuses it)")
+	case .Gbk, .Gb18030:     return gb18030_decode(&d.cjk, src, dst, last)
+	case .Big5:              return two_byte_decode(.Big5, &d.cjk, src, dst, last)
+	case .Euc_Kr:            return two_byte_decode(.Euc_Kr, &d.cjk, src, dst, last)
+	case .Shift_Jis:         return two_byte_decode(.Shift_Jis, &d.cjk, src, dst, last)
+	case .Euc_Jp:            return euc_jp_decode(&d.cjk, src, dst, last)
+	case .Iso2022Jp:         return iso_2022_jp_decode(&d.cjk, src, dst, last)
+	case .Replacement:
+		// for_label_no_replacement refuses it, and no BOM leads to it
+		panic("the replacement encoding is never decoded")
 	}
 	return .Input_Empty, 0, 0
 }
 
 // the encodings whose decoders are ported; -E refuses the others until they are
 encoding_supported :: proc(e: Encoding) -> bool {
-	#partial switch ENCODING_VARIANT[e] {
-	case .Utf16Le, .Utf16Be, .Utf8, .Single_Byte, .User_Defined: return true
-	}
-	return false
+	return ENCODING_VARIANT[e] != .Replacement
 }
 
 // ---------------------------------------------------------------------------------------------

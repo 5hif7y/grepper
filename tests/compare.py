@@ -32,6 +32,13 @@ FILES = {
     "utf16be.txt": b"\xfe\xff" + "alpha\nbeta alpha\n".encode("utf-16-be"),
     "bom_only.txt": b"\xff\xfe",
     "utf8bom.txt": b"\xef\xbb\xbfalpha one\nalpha two\n",
+    # CJK text in each CJK encoding, a byte broken in the middle of a sequence
+    "cjk_sjis.txt": "日本語 alpha ｶﾀ\nひらがなⅠ\n".encode("cp932") + b"\x81\n",
+    "cjk_eucjp.txt": "日本語 alpha ｶ\nカタカナ\n".encode("euc_jp") + b"\x8f\xa1\n",
+    "cjk_iso2022jp.txt": "日本 alpha\nひらがな\n".encode("iso2022_jp") + b"\x1b$Bx\n",
+    "cjk_gb18030.txt": "中文 alpha € Ā \U00020000\n一龥\n".encode("gb18030") + b"\x81\x30\x81\n",
+    "cjk_big5.txt": "繁體 alpha\n中文\n".encode("big5") + b"\x88\x62\xa1\n",
+    "cjk_euckr.txt": "한국어 alpha 갂\n안녕\n".encode("cp949") + b"\xa1\n",
     # every high byte, and broken UTF-8, for -E
     "highbytes.txt": bytes(range(0x80, 0x100)) + b"\nalpha \xc3\xa9 \xc3 \xe2\x82 \xed\xa0\x80 \xf4\x90\x80\x80 x\n",
     "graphemes.txt":"éé\U0001f469‍\U0001f4bb needle ë needle\n".encode()
@@ -244,6 +251,13 @@ CASES = [
     ("explicit x-user-defined", ["-E", "x-user-defined", "-o", "[\\x{F780}-\\x{F7FF}]+", "highbytes.txt"]),
     ("explicit encoding, utf-16 bom overrides", ["-E", "windows-1252", "-c", "alpha", "utf16le.txt"]),
     ("explicit encoding, utf-8 bom kept out", ["-E", "iso-8859-7", "-n", ".", "utf8bom.txt"]),
+    ("shift_jis", ["-E", "windows-31j", "-n", "-b", ".", "cjk_sjis.txt"]),
+    ("euc-jp", ["-E", "euc-jp", "-n", ".", "cjk_eucjp.txt"]),
+    ("iso-2022-jp", ["-E", "csiso2022jp", "-n", ".", "cjk_iso2022jp.txt"]),
+    ("gb18030", ["-E", "gb18030", "-n", "-b", ".", "cjk_gb18030.txt"]),
+    ("gbk decodes as gb18030", ["-E", "GBK", "-c", "\\x{FFFD}", "cjk_gb18030.txt"]),
+    ("big5", ["-E", "big5", "-n", ".", "cjk_big5.txt"]),
+    ("euc-kr", ["--no-mmap", "-E", "euc-kr", "-n", ".", "cjk_euckr.txt"]),
     ("unknown encoding", ["-E", "foo", "x", "plain.txt"]),
     ("replacement is no encoding", ["-E", "replacement", "x", "plain.txt"]),
     ("utf-16 in a walk", ["-c", "-g", "utf16*", "alpha"]),

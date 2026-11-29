@@ -127,6 +127,7 @@ standard_matched :: proc(s: ^Standard_Sink, searcher: ^Searcher, mat: ^Sink_Matc
 	}
 	record_matches(s, searcher, mat.buffer, mat.range_in_buffer)
 	standard_replace(s, searcher, mat.buffer, mat.range_in_buffer)
+	if s.m.pcre_err != "" { return false }
 	if s.p.config.stats {
 		s.stats.matches += u64(len(s.p.matches))
 		s.stats.matched_lines += u64(count_lines_of(mat.bytes, searcher.line_term))
@@ -164,6 +165,7 @@ standard_context :: proc(s: ^Standard_Sink, searcher: ^Searcher, ctx: ^Sink_Cont
 	if searcher.invert_match {
 		record_matches(s, searcher, ctx.bytes, {0, len(ctx.bytes)})
 		standard_replace(s, searcher, ctx.bytes, {0, len(ctx.bytes)})
+		if s.m.pcre_err != "" { return false }
 	}
 	if searcher.binary.kind == .Convert && s.binary_byte_offset != nil {
 		return false

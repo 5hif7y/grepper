@@ -61,6 +61,7 @@ summary_matched :: proc(s: ^Summary_Sink, searcher: ^Searcher, mat: ^Sink_Match)
 		ms: [dynamic]Range
 		ms.allocator = context.temp_allocator
 		find_iter_at_in_context(searcher, s.m, mat.buffer, mat.range_in_buffer, &ms, 0)
+		if s.m.pcre_err != "" { return false }
 		sink_match_count = u64(len(ms))
 	}
 	// a multi line match counts each match in it (for --count-matches)

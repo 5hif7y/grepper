@@ -66,6 +66,7 @@ json_matched :: proc(s: ^JSON_Sink, searcher: ^Searcher, mat: ^Sink_Match) -> bo
 		s.after_context_remaining = u64(searcher.after_context)
 	}
 	json_record_matches(s, searcher, mat.buffer, mat.range_in_buffer)
+	if s.m.pcre_err != "" { return false }
 	s.stats.matches += u64(len(s.p.matches))
 	s.stats.matched_lines += u64(count_lines_of(mat.bytes, searcher.line_term))
 	json_write_match_messages(s, searcher, mat)
@@ -112,6 +113,7 @@ json_context :: proc(s: ^JSON_Sink, searcher: ^Searcher, ctx: ^Sink_Context) -> 
 	sub: []Range
 	if searcher.invert_match {
 		json_record_matches(s, searcher, ctx.bytes, {0, len(ctx.bytes)})
+		if s.m.pcre_err != "" { return false }
 		sub = s.p.matches[:]
 	}
 	json_write_lines(s, "context", ctx.bytes, ctx.line_number, ctx.absolute_byte_offset, sub)

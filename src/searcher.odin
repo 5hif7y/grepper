@@ -271,6 +271,9 @@ core_match_by_line_slow :: proc(c: ^Core, buf: []u8) -> bool {
 		line := line_step_next(&st, buf) or_break
 		slice := without_terminator(buf[line.start:line.end], c.s.line_term, c.s.crlf)
 		matched := matcher_is_match(c.m, slice)
+		// a match error (PCRE2's limits) ends the haystack, as the `?` after
+		// shortest_match in grep-searcher's match_by_line_slow
+		if c.m.pcre_err != "" { return false }
 		c.pos = line.end
 		success := matched != c.s.invert_match
 		if success {
@@ -282,6 +285,7 @@ core_match_by_line_slow :: proc(c: ^Core, buf: []u8) -> bool {
 		} else if c.s.passthru {
 			if !core_sink_other_context(c, buf, line) { return false }
 		}
+		if c.m.pcre_err != "" { return false }
 		if c.s.stop_on_nonmatch && !success && c.has_matched { return false }
 	}
 	return true
@@ -448,6 +452,7 @@ read_by_line :: proc(s: ^Searcher, m: ^Matcher, lb: ^Line_Buffer, sink: ^Sink) -
 			}
 		}
 	}
+	if m.pcre_err != "" { return nil }
 	sink_finish(sink, s, lb.absolute_byte_offset, lb.binary_byte_offset)
 	return nil
 }
@@ -483,6 +488,7 @@ slice_by_line :: proc(s: ^Searcher, m: ^Matcher, slice: []u8, sink: ^Sink) {
 			for c.pos < len(slice) && core_match_by_line(&c, slice) {}
 		}
 	}
+	if m.pcre_err != "" { return }
 	byte_count := c.pos
 	if off, ok := c.binary_byte_offset.?; ok && off < c.pos { byte_count = off }
 	sink_finish(sink, s, byte_count, c.binary_byte_offset)

@@ -51,7 +51,7 @@ Hi_Args :: struct {
 	mmap:                 bool,
 	encoding:             Encoding_Mode,   // -E: auto (BOM sniffing), a label, or none
 	encoding_value:       Encoding,        // the label's, with .Some
-	engine:               Engine_Choice,   // default or auto (pcre2 is refused above)
+	engine:               Engine_Choice,
 	decomp:               ^Decompression_Matcher,   // -z: the rules whose tools resolve
 	multiline:            bool,
 	no_ignore_dot:        bool,
@@ -97,7 +97,6 @@ Hi_Args :: struct {
 unsupported :: proc(low: ^Low_Args) -> string {
 	if low.mode.kind == .Generate { return "--generate" }
 	if low.encoding == .Some && !encoding_supported(low.encoding_value) { return "-E with a CJK encoding" }
-	if low.engine == .PCRE2 { return "-P/--pcre2 and --engine pcre2" }
 	if low.hyperlink_format != "" { return "--hyperlink-format" }
 	return ""
 }

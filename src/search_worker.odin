@@ -160,19 +160,29 @@ worker_search :: proc(w: ^Worker, hay: Haystack) -> (has_match: bool, err: Maybe
 		json_sink = json_sink_with_path(&w.json, &w.m, hay.path)
 		sink = &json_sink
 	}
+	w.m.pcre_err = ""
+	serr: Maybe(string)
 	if hay.is_stdin {
 		if e := search_reader(w, Byte_Source{file = hay_stdin(), stdin_buf = w.stdin_buf}, &sink); e != nil {
-			return false, os_error_message(e)
+			serr = os_error_message(e)
 		}
 	} else if w.h.pre_bin != "" && should_preprocess(w.h, hay.path) {
-		if msg, bad := search_preprocessor(w, hay.path, &sink).?; bad { return false, msg }
+		serr = search_preprocessor(w, hay.path, &sink)
 	} else if w.h.decomp == nil {
-		if msg, bad := search_file(w, hay.path, &sink).?; bad { return false, msg }
+		serr = search_file(w, hay.path, &sink)
 	} else if c := decompression_command(w.h.decomp, hay.path); c != nil {
-		if msg, bad := search_decompress(w, c, hay.path, &sink).?; bad { return false, msg }
+		serr = search_decompress(w, c, hay.path, &sink)
 	} else {
-		if msg, bad := search_decompress_by_magic(w, hay.path, &sink).?; bad { return false, msg }
+		serr = search_decompress_by_magic(w, hay.path, &sink)
 	}
+	// a match error stopped the search: it is the haystack's error, before any from closing
+	// a command (the search's error comes first), and nothing is counted
+	if w.m.pcre_err != "" {
+		msg := w.m.pcre_err
+		w.m.pcre_err = ""
+		return false, msg
+	}
+	if msg, bad := serr.?; bad { return false, msg }
 	switch w.kind {
 	case .Standard:
 		stats_add(&w.stats, std_sink.stats)

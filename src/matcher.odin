@@ -2,12 +2,14 @@
 package grepper
 
 import nvol "nvol:odin"
+import pcre2 "pcre2"
 
 // What a search looks for. Plain literals go to NVOL's kernels: one needle to memmem
 // (memchr's Finder in ripgrep), several to Teddy (aho-corasick's packed searcher), with a
 // memmem per needle when Teddy cannot take them (the cases aho-corasick also refuses).
-// Anything else is a regex: the HIR compiled to a Thompson NFA, run by the PikeVM.
-Matcher_Kind :: enum { Empty, Literal, Literals, Pike }
+// Anything else is a regex: the HIR compiled to a Thompson NFA, run by the PikeVM. -P is
+// PCRE2 (matcher_pcre2.odin).
+Matcher_Kind :: enum { Empty, Literal, Literals, Pike, PCRE2 }
 
 // regex-automata's meta strategy over the Core engines (meta/strategy.rs::new), tried in this
 // order: the reverse anchored, reverse suffix and reverse inner searches, else Core
@@ -54,6 +56,11 @@ Matcher :: struct {
 	// the one-pass DFA, for anchored capture searches (nil: the regex is not one-pass, or
 	// has no explicit capture groups, as OnePass::new skips it then)
 	onepass:   ^Onepass,
+	// -P: the compiled pattern (read only, shared), this worker's match data, and the first
+	// match error of the current haystack
+	pcre:      ^pcre2.Code,
+	pcre_md:   ^pcre2.Match_Data,
+	pcre_err:  string,
 }
 
 // a worker's own copy: the memmem finders and the PikeVM's scratch change while searching
@@ -64,6 +71,10 @@ matcher_clone :: proc(m: Matcher) -> (c: Matcher) {
 	c.inner_pre = prefilter_clone(m.inner_pre)
 	if m.inner_nfa != nil { c.inner_dfa = dfa_clone(m.inner_dfa) }
 	c.onepass = onepass_clone(m.onepass)
+	if m.pcre != nil {
+		c.pcre_md = pcre2.match_data_create_from_pattern(m.pcre)
+		c.pcre_err = ""
+	}
 	if m.finders != nil {
 		c.finders = make([]nvol.Memmem_Finder, len(m.finders))
 		copy(c.finders, m.finders)
@@ -173,7 +184,7 @@ matcher_from_hir :: proc(h: ^Hir) -> (m: Matcher) {
 matcher_add_fast_line :: proc(m: ^Matcher, h: ^Hir) {
 	accelerated := false
 	switch m.kind {
-	case .Empty:
+	case .Empty, .PCRE2:
 		return
 	case .Literal, .Literals:
 		needles := make([][]u8, len(m.needles), context.temp_allocator)
@@ -529,6 +540,10 @@ matcher_find_candidate_line :: proc(m: ^Matcher, buf: []u8) -> (at: int, confirm
 // grep-matcher's captures_at: the leftmost-first match in hay[at:] and its capture groups,
 // read back with matcher_group
 matcher_captures_at :: proc(m: ^Matcher, hay: []u8, at: int) -> bool {
+	if m.kind == .PCRE2 {
+		_, _, ok := pcre2_find(m, hay, at)
+		return ok
+	}
 	if m.kind == .Pike {
 		_, _, ok := find_slots(m, hay, at, len(hay))
 		return ok
@@ -541,6 +556,7 @@ matcher_captures_at :: proc(m: ^Matcher, hay: []u8, at: int) -> bool {
 // the capture group i of the last matcher_captures_at (not ok when it did not take part);
 // the literal kinds have group 0 only
 matcher_group :: proc(m: ^Matcher, i: int) -> (r: Range, ok: bool) {
+	if m.kind == .PCRE2 { return pcre2_group(m, i) }
 	if m.kind != .Pike {
 		if i != 0 { return }
 		return {m.lit_slots[0], m.lit_slots[1]}, true
@@ -568,6 +584,8 @@ find :: proc(m: ^Matcher, hay: []u8, start, end: int) -> (s, e: int, ok: bool) {
 	case .Pike:
 		if m.strategy != .Core { return find_strategy(m, hay, start, end) }
 		return core_find(m, hay, start, end)
+	case .PCRE2:
+		return pcre2_find(m, hay[:end], start)
 	}
 	return
 }

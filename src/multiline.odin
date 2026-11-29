@@ -69,9 +69,15 @@ MAX_LOOK_AHEAD :: 128
 // find_iter_at_in_context: every match starting in bytes[r], ranges relative to rel. In
 // multi line mode the regex sees up to MAX_LOOK_AHEAD bytes past r; otherwise the line's
 // terminator is trimmed, so that look-around cannot see it.
+//
+// Fix over 14.1.1 (ripgrep 16.0.0's #3503, 9c49a25): when the capped view holds no match,
+// the matches are looked for again over all the bytes. A look-ahead past MAX_LOOK_AHEAD
+// (`(?s)^ *pub fn(?=.{0,250} self\s*[}])` with -P) matched in the search but not in the
+// printer's view, so the line printed without its match (no colour, column 1 for -o).
 find_iter_at_in_context :: proc(searcher: ^Searcher, m: ^Matcher, bytes: []u8, r: Range, out: ^[dynamic]Range, rel: int) {
 	hay := bytes
-	if multi_line_with_matcher(searcher, m) {
+	multi := multi_line_with_matcher(searcher, m)
+	if multi {
 		if len(bytes) - r.end >= MAX_LOOK_AHEAD { hay = bytes[:r.end + MAX_LOOK_AHEAD] }
 	} else {
 		end := r.end
@@ -81,7 +87,11 @@ find_iter_at_in_context :: proc(searcher: ^Searcher, m: ^Matcher, bytes: []u8, r
 		}
 		hay = bytes[:end]
 	}
+	before := len(out)
 	find_iter_at(m, hay, r.start, r.end, out, rel)
+	if len(out) == before && multi && len(hay) < len(bytes) {
+		find_iter_at(m, bytes, r.start, r.end, out, rel)
+	}
 }
 
 // glue.rs's MultiLine: matches found over the whole slice, the lines holding a match joined
@@ -102,7 +112,7 @@ multi_line_search :: proc(s: ^Searcher, m: ^Matcher, slice: []u8, sink: ^Sink) {
 		if !core_detect_binary(&c, slice, {0, binary_upto}) {
 			keepgoing := true
 			for c.pos < len(slice) && keepgoing {
-				keepgoing = ml_sink(&c, slice, &last_match)
+				keepgoing = ml_sink(&c, slice, &last_match) && m.pcre_err == ""
 			}
 			if keepgoing {
 				if lm, ok := last_match.?; ok {
@@ -117,6 +127,7 @@ multi_line_search :: proc(s: ^Searcher, m: ^Matcher, slice: []u8, sink: ^Sink) {
 			}
 		}
 	}
+	if m.pcre_err != "" { return }
 	byte_count := c.pos
 	if off, ok := c.binary_byte_offset.?; ok && off < c.pos { byte_count = off }
 	sink_finish(sink, s, byte_count, c.binary_byte_offset)

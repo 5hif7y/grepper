@@ -49,6 +49,11 @@ FILES = {
     "many_words.txt": b"".join(b"line %d\n" % i for i in range(0, 5000, 50)),
     "long.txt": b"".join(b"line %d %s\n" % (i, b"needle" if i % 97 == 0 else b"hay") for i in range(5000)),
     "utf8.txt": "café ü naïve\nnothing\nCAFÉ\n".encode(),
+    "cjk.txt": "日本語 テキスト\n中文\n".encode(),
+    # PCRE2's match limit on its second line ((a+)+$ backtracks over 42 a's)
+    "limit.txt": b"first alpha\n" + b"a" * 42 + b"b\nlast alpha\n",
+    # ripgrep 16.0.0's regression test for #3503: a look-ahead that reaches past MAX_LOOK_AHEAD
+    "r3503.txt": b"    pub fn foo(\n" + b"x" * 200 + b"\n    self }\n",
     "binary.bin": b"text with alpha\x00\x01\x02 more alpha\n",
     "hash.txt": b"#include <a.h>\nx #include y\n  #inc\nno hash\n",
     # context: matches at lines 3, 5, 12 and 20 of 24
@@ -248,6 +253,41 @@ CASES = [
     ("engine auto, the default engine compiles", ["--engine", "auto", "-n", "\\w+ a", "plain.txt"]),
     ("auto hybrid regex", ["--auto-hybrid-regex", "--no-auto-hybrid-regex", "-c", "alpha", "plain.txt"]),
     ("engine unknown", ["--engine", "nope", "alpha", "plain.txt"]),
+    # -P (F6c): grep-pcre2 over grepper's PCRE2 port
+    ("-P look-behind", ["-P", "-n", "(?<=alpha )\\w+", "plain.txt"]),
+    ("-P backreference", ["-P", "-o", "(a)\\w*?\\1", "plain.txt"]),
+    ("-P compile error", ["-P", "alpha(", "plain.txt"]),
+    ("-P compile error, several patterns", ["-P", "-e", "alpha", "-e", "a{2,1}", "plain.txt"]),
+    ("-P fixed strings", ["-P", "-F", "-c", "-e", "a.b", "-e", "(x)", "plain.txt"]),
+    ("-P word", ["-P", "-w", "-o", "alpha", "words.txt"]),
+    ("-P whole line", ["-P", "-x", "-n", "gamma delta", "plain.txt"]),
+    ("-P smart case", ["-P", "-S", "-c", "alpha", "words.txt"]),
+    ("-P smart case, uppercase", ["-P", "-S", "-c", "Alpha", "words.txt"]),
+    ("-P smart case, escaped uppercase", ["-P", "-S", "-c", "\\Walpha", "words.txt"]),
+    ("-P case insensitive", ["-P", "-i", "-o", "café", "utf8.txt"]),
+    ("-P named group", ["-P", "-r", "<$name|$2>", "(?<name>al)p(h)a", "plain.txt"]),
+    ("-P multi line", ["-P", "-U", "-n", "beta\\ngamma", "plain.txt"]),
+    ("-P multi line dotall", ["-P", "-U", "--multiline-dotall", "-c", "beta.gamma", "plain.txt"]),
+    ("-P crlf", ["-P", "--crlf", "-n", "alpha$", "crlf.txt"]),
+    ("-P no unicode", ["-P", "--no-unicode", "-o", "caf.", "utf8.txt"]),
+    ("-P inverted", ["-P", "-v", "-n", "(?=a)alpha", "plain.txt"]),
+    ("-P context", ["-P", "-C1", "-n", "(?<=g)amma", "plain.txt"]),
+    ("-P json", ["-P", "--json", "(?<=alpha )\\w+", "plain.txt"]),
+    ("-P empty matches, ASCII", ["-P", "--count-matches", "x?", "plain.txt"]),
+    # after an empty match the search starts again inside the next character: grepper moves the
+    # start to the character's end so \B and look-behind still see the character before it
+    ("-P \\B between CJK characters", ["-P", "-o", "-b", "\\B", "utf8.txt", "words.txt", "cjk.txt"]),
+    ("-P look-behind after an empty match", ["-P", "-o", "-b", "(?<=本|語)", "cjk.txt"]),
+    ("-P match limit, one thread", ["-j1", "-n", "-P", "(a+)+$|alpha", "limit.txt"]),
+    ("-P match limit, count", ["-j1", "-c", "-P", "(a+)+$|alpha", "limit.txt"]),
+    ("-P match limit, inverted", ["-j1", "-v", "-n", "-P", "(a+)+$|alpha", "limit.txt"]),
+    ("-P match limit, json", ["-j1", "--json", "-P", "(a+)+$|alpha", "limit.txt"]),
+    ("-P match limit, stats", ["-j1", "--stats", "-P", "(a+)+$|alpha", "limit.txt"]),
+    ("engine pcre2", ["--engine", "pcre2", "-c", "(?<=a)l", "plain.txt"]),
+    ("engine auto, look-around falls back to PCRE2", ["--engine", "auto", "-n", "(?<=alpha )\\w+", "plain.txt"]),
+    ("engine auto, both refuse", ["--engine", "auto", "a(?<=x(", "plain.txt"]),
+    ("engine auto, the size limit falls back to PCRE2", ["--engine", "auto", "-c", "\\w{10000}", "plain.txt"]),
+    ("default engine, the PCRE2 hint", ["(a)\\1", "plain.txt"]),
     ("size limit", ["--regex-size-limit", "100", "-c", "\\w", "plain.txt"]),
     ("size limit, human", ["--regex-size-limit", "1M", "-c", "\\w+", "plain.txt"]),
     ("size limit, literals build no NFA", ["--regex-size-limit", "0", "-c", "alpha|gamma", "plain.txt"]),
@@ -522,6 +562,26 @@ SCHEME_TYPE = [
 # ...]) is rg 14.1.1's output for args with each old bytes replaced, once, by new.
 # (name, bug, args, directory under fixtures or "", sorted, expect)
 RG_BUGS = [
+    # a match error on threads: rg 14.1.1 drops what the search printed before it, ripgrep
+    # 15.0.0's #3382 keeps it, as grepper's walk does for every search error
+    ("-P match limit, parallel", "U3382", ["-j4", "-n", "-P", "(a+)+$|alpha", "limit.txt", "empty.txt"], "", False,
+     (2, b"limit.txt:1:first alpha\n")),
+    # -P (P-PCRE2-3, a deliberate difference): ripgrep searches again one byte past an empty
+    # match, inside a character, with either engine, and the JIT matches there (-o -b offsets
+    # inside é, -r cutting it in two). PCRE2's interpreter cannot answer as the JIT there (it
+    # takes the rest of the character as invalid UTF-8 and loses the context before it), so
+    # grepper's -P moves such a start to the character's end and matches only at characters
+    ("-P empty matches inside a character", "P-PCRE2-3", ["-P", "-o", "-b", "x?", "utf8.txt"], "", False,
+     (0, b"".join(b"%d:\n" % o for o in (0, 1, 2, 3, 5, 6, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                                         24, 25, 26, 27, 29)))),
+    ("-P replacement inside a character", "P-PCRE2-3", ["-P", "-r", "<>", "x?", "utf8.txt"], "", False,
+     (0, "<>c<>a<>f<>é<> <>ü<> <>n<>a<>ï<>v<>e<>\n<>n<>o<>t<>h<>i<>n<>g<>\n<>C<>A<>F<>É<>\n".encode())),
+    # a look-ahead past MAX_LOOK_AHEAD matched in the search but not in the printer's view:
+    # rg 14.1.1 printed the line with column 1 from nothing found (16.0.0's #3503)
+    ("-P look-ahead past MAX_LOOK_AHEAD", "U3503", ["-P", "-U", "--column", "(?s)^ *pub fn(?=.{0,250} self\\s*[}])", "r3503.txt"], "", False,
+     (0, b"1:1:    pub fn foo(\n")),
+    ("-P look-ahead past MAX_LOOK_AHEAD, only matching", "U3503", ["-P", "-U", "-o", "(?s)^ *pub fn(?=.{0,250} self\\s*[}])", "r3503.txt"], "", False,
+     (0, b"    pub fn\n")),
     ("not-equal property", "B1", ["-o", "-n", "\\p{sc!=Greek}+", "words.txt"], "", False,
      ("rg", [["-o", "-n", "\\P{sc=Greek}+", "words.txt"]])),
     ("negated not-equal property", "B1", ["-o", "\\P{sc!=Greek}+", "words.txt"], "", False,

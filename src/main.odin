@@ -6,6 +6,7 @@ package grepper
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import pcre2 "pcre2"
 
 VERSION :: "0.0.1"
 
@@ -73,8 +74,9 @@ run :: proc(args: []string) -> int {
 		fmt.println("grepper", VERSION)
 		return 0
 	case .Version_PCRE2:
-		fmt.println("PCRE2 is not available in this build of grepper.")
-		return 1
+		// generate_pcre2: grepper's PCRE2 is a port of the interpreter, with no JIT
+		fmt.printf("PCRE2 %d.%d is available (JIT is unavailable)\n", pcre2.PCRE2_MAJOR, pcre2.PCRE2_MINOR)
+		return 0
 	}
 	if !low.no_config {
 		if extra := config_args(); len(extra) > 0 {
@@ -97,16 +99,8 @@ run :: proc(args: []string) -> int {
 	switch h.mode.kind {
 	case .Search:
 		if !matches_possible(&h) { break }
-		m, merr := build_matcher(&h)
+		m, merr := matcher_for_engine(&h)
 		if msg, bad := merr.?; bad {
-			// --engine auto: the default engine first, PCRE2 when it refuses the regex (a
-			// look-around, a backreference, the size limit). Until grepper has PCRE2's
-			// features (F6), that second attempt is refused rather than reported as rg's
-			// combined error, which would be wrong whenever PCRE2 would have searched
-			if h.engine == .Auto {
-				eprint_error("--engine auto with a regex the default engine refuses (ripgrep then tries PCRE2) is not supported by grepper yet (see docs/PARITY.md)")
-				return 2
-			}
 			eprint_error(msg)
 			return 2
 		}
@@ -144,6 +138,34 @@ run :: proc(args: []string) -> int {
 	return 1
 }
 
+// HiArgs::matcher: the engine chosen. The default engine's errors get suggest_pcre2's hint;
+// --engine auto tries PCRE2 when the default engine refuses the regex (a look-around, a
+// backreference, the size limit), and reports both errors when PCRE2 refuses it too
+matcher_for_engine :: proc(h: ^Hi_Args) -> (m: Matcher, err: Maybe(string)) {
+	switch h.engine {
+	case .Default:
+		m, err = build_matcher(h)
+		if msg, bad := err.?; bad { return m, suggest_pcre2(msg) }
+		return
+	case .PCRE2:
+		return build_matcher_pcre2(h)
+	case .Auto:
+		rust_err: string
+		m, err = build_matcher(h)
+		if msg, bad := err.?; bad { rust_err = msg } else { return }
+		pm, perr := build_matcher_pcre2(h)
+		pcre_err, pbad := perr.?
+		if !pbad { return pm, nil }
+		divider := strings.repeat("~", 79)
+		return m, strings.concatenate({
+			"regex could not be compiled with either the default regex engine or with PCRE2.\n\n",
+			"default regex engine error:\n", divider, "\n", rust_err, "\n", divider, "\n\n",
+			"PCRE2 regex engine error:\n", pcre_err,
+		})
+	}
+	return
+}
+
 // grep-regex's RegexMatcherBuilder::build_many: plain literals as an alternation of
 // literals, the rest parsed and translated; then the line terminator stripped (outside
 // multi line mode), NUL banned under binary detection, -x or -w wrapped around. Plain
@@ -177,7 +199,7 @@ build_matcher :: proc(h: ^Hi_Args) -> (m: Matcher, err: Maybe(string)) {
 		pattern := strings.to_string(b)
 		ast, perr := regex_parse(pattern)
 		if perr != nil {
-			return m, suggest_pcre2(ast_error_string(perr.?))
+			return m, ast_error_string(perr.?)
 		}
 		t := Translator{
 			pattern = pattern,

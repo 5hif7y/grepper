@@ -143,6 +143,68 @@ static void match(char **tok, pcre2_code *re) {
   pcre2_match_data_free(md);
 }
 
+/* the end of the valid UTF-8 character that holds p, if p is inside one (as Odin's
+   utf8.decode_rune accepts it: no overlong forms, surrogates or values past U+10FFFF) */
+static size_t next_char_boundary(const uint8_t *s, size_t n, size_t p) {
+  if (p == 0 || p >= n || (s[p] & 0xc0) != 0x80) return p;
+  size_t lead = p - 1;
+  while (lead > 0 && p - lead < 4 && (s[lead] & 0xc0) == 0x80) lead--;
+  uint8_t b = s[lead];
+  size_t len;
+  uint8_t lo = 0x80, hi = 0xbf;
+  if (b >= 0xc2 && b <= 0xdf) len = 2;
+  else if (b >= 0xe0 && b <= 0xef) { len = 3; if (b == 0xe0) lo = 0xa0; if (b == 0xed) hi = 0x9f; }
+  else if (b >= 0xf0 && b <= 0xf4) { len = 4; if (b == 0xf0) lo = 0x90; if (b == 0xf4) hi = 0x8f; }
+  else return p;
+  if (lead + len > n) return p;
+  if (s[lead + 1] < lo || s[lead + 1] > hi) return p;
+  for (size_t i = 2; i < len; i++) if ((s[lead + i] & 0xc0) != 0x80) return p;
+  return lead + len <= p ? p : lead + len;
+}
+
+/* I <options> <extra> <pattern> <subject> <mode>: every match, as the pcre2 crate's find_iter
+   finds them (an empty match moves the next search one byte on, and one right after a match
+   is skipped). mode 1 is ripgrep: the JIT, one byte on. mode 0 is grepper: the interpreter,
+   a start inside a valid character moved to its end.
+     -> L <s0> <e0> <s1> <e1> ...      the matches, then " X <code>" if a match error ended it */
+static void iterate(char **tok, pcre2_code *re) {
+  static uint8_t subj[1 << 21];
+  size_t slen = unhex(tok[4], subj);
+  int mode = atoi(tok[5]);
+  int utf = (((pcre2_real_code *)re)->overall_options & PCRE2_UTF) != 0;
+  pcre2_match_data *md = pcre2_match_data_create_from_pattern(re, NULL);
+  pcre2_match_context *mc = pcre2_match_context_create(NULL);
+  pcre2_jit_stack *js = NULL;
+  if (mode == 1 && pcre2_jit_compile(re, PCRE2_JIT_COMPLETE) == 0) {
+    js = pcre2_jit_stack_create(32 * 1024, 10 * (1 << 20), NULL);
+    pcre2_jit_stack_assign(mc, NULL, js);
+  }
+  printf("L");
+  size_t last_end = 0;
+  long long last_match = -1;
+  while (last_end <= slen) {
+    size_t start = last_end;
+    if (mode == 0 && utf) start = next_char_boundary(subj, slen, start);
+    int rc = pcre2_match(re, subj, slen, start, 0, md, mc);
+    if (rc == PCRE2_ERROR_NOMATCH) break;
+    if (rc < 0) { printf(" X %d", rc); break; }
+    PCRE2_SIZE *ov = pcre2_get_ovector_pointer(md);
+    size_t s = ov[0], e = ov[1];
+    if (s == e) {
+      last_end = e + 1;
+      if ((long long)e == last_match) continue;
+    } else {
+      last_end = e;
+    }
+    last_match = (long long)e;
+    printf(" %zu %zu", s, e);
+  }
+  putchar('\n');
+  if (js) pcre2_jit_stack_free(js);
+  pcre2_match_context_free(mc);
+  pcre2_match_data_free(md);
+}
+
 int main(void) {
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
@@ -167,6 +229,9 @@ int main(void) {
     } else if (tok[0][0] == 'M' && n == 8) {
       pcre2_code *re = compile(tok, &failed);
       if (!failed) { match(tok, re); pcre2_code_free(re); }
+    } else if (tok[0][0] == 'I' && n == 6) {
+      pcre2_code *re = compile(tok, &failed);
+      if (!failed) { iterate(tok, re); pcre2_code_free(re); }
     } else {
       printf("? bad request\n");
     }

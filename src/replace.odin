@@ -150,6 +150,7 @@ capture_index :: proc(m: ^Matcher, name: string) -> (idx: int, ok: bool) {
 		if n > u64(max(u32)) { numeric = false; break }
 	}
 	if numeric { return int(n), true }
+	if m.kind == .PCRE2 { return pcre2_capture_index(m, name) }
 	if m.kind != .Pike { return }
 	for g, i in m.nfa.group_names {
 		if gn, has := g.?; has && gn == name { return i, true }

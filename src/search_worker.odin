@@ -53,6 +53,7 @@ worker_new :: proc(h: ^Hi_Args, m: ^Matcher) -> (w: Worker) {
 		stop_on_nonmatch = h.stop_on_nonmatch,
 		mmap = h.mmap,
 		bom_sniffing = h.encoding != .Disabled,
+		max_bytes = h.max_bytes,
 	}
 	if h.encoding == .Some { w.searcher.encoding = h.encoding_value }
 	w.decode_buf = make([]u8, DECODE_BUFFER_SIZE)
@@ -128,7 +129,13 @@ worker_new :: proc(h: ^Hi_Args, m: ^Matcher) -> (w: Worker) {
 // (fill_multi_line_buffer_from_file and _from_reader both read through it)
 // (generic: false for a file read whole in multi line mode, which search_file_maybe_path
 // does itself, with its own log lines)
-search_reader :: proc(w: ^Worker, src: Byte_Source, sink: ^Sink, generic := true) -> os.Error {
+search_reader :: proc(w: ^Worker, src_in: Byte_Source, sink: ^Sink, generic := true) -> os.Error {
+	src := src_in
+	if mb, ok := w.searcher.max_bytes.?; ok {
+		src.limited = true
+		src.remaining = i64(min(mb, u64(max(i64))))
+		if generic && log_trace_on() { log_trace("grep_searcher::searcher", fmt.tprintf("generic reader: only analyzing the first %d bytes", mb)) }
+	}
 	dec: Decode_Reader
 	decode_reader_init(&dec, src, w.searcher.encoding, w.searcher.bom_sniffing, w.decode_buf)
 	if multi_line_with_matcher(&w.searcher, &w.m) {
@@ -219,6 +226,11 @@ search_file :: proc(w: ^Worker, path: string, sink: ^Sink) -> Maybe(string) {
 	if w.searcher.mmap {
 		if mp, ok := map_file(f); ok {
 			defer unmap_file(&mp)
+			if mb, has := w.searcher.max_bytes.?; has {
+				n := int(min(mb, u64(len(mp.data))))
+				if log_trace_on() { log_trace(T, fmt.tprintf("Some(%s): only analyzing the first %d bytes (maximum: %d)", debug_path(path), n, mb)) }
+				mp.data = mp.data[:n]
+			}
 			if log_trace_on() { log_trace(T, strings.concatenate({"Some(", debug_path(path), "): searching via memory map"}, context.temp_allocator)) }
 			if slice_needs_transcoding(w.searcher.encoding, w.searcher.bom_sniffing, mp.data) {
 				// search_slice hands the slice to search_reader
@@ -242,6 +254,7 @@ search_file :: proc(w: ^Worker, path: string, sink: ^Sink) -> Maybe(string) {
 		if multi {
 			// (the typo is ripgrep's)
 			log_trace(T, strings.concatenate({"Some(", p, "): reading entire file on to heap for mulitline"}, context.temp_allocator))
+			if mb, has := w.searcher.max_bytes.?; has { log_trace(T, fmt.tprintf("multiline reader: only analyzing the first %d bytes", mb)) }
 			log_trace(T, strings.concatenate({"Some(", p, "): searching via multiline strategy"}, context.temp_allocator))
 		} else {
 			log_trace(T, strings.concatenate({"Some(", p, "): searching using generic reader"}, context.temp_allocator))

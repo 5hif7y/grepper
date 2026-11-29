@@ -27,6 +27,7 @@ Searcher :: struct {
 	max_matches:      Maybe(u64),   // -m, which the multi line search counts in matches
 	encoding:         Maybe(Encoding), // -E: transcode every haystack from it (a BOM overrides)
 	bom_sniffing:     bool,         // off with -E none
+	max_bytes:        Maybe(u64),   // --max-bytes: the bytes read from each haystack
 }
 
 max_context :: proc(s: ^Searcher) -> int { return max(s.before_context, s.after_context) }

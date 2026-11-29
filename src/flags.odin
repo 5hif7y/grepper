@@ -111,6 +111,7 @@ Low_Args :: struct {
 	max_columns:          Maybe(u64),
 	max_columns_preview:  bool,
 	max_count:            Maybe(u64),
+	max_bytes:            Maybe(u64),
 	max_depth:            Maybe(int),
 	max_filesize:         Maybe(u64),
 	mmap:                 Mmap_Mode,
@@ -403,6 +404,11 @@ FLAGS := [?]Flag{
 	{long = "glob", short = 'g', update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
 		append(&a.globs, v.value); return nil
 	}},
+	// -G/--glob-not (ripgrep 16.0.0's #3522): -g with the ! added, or taken away
+	{long = "glob-not", short = 'G', update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
+		if strings.has_prefix(v.value, "!") { append(&a.globs, v.value[1:]) } else { append(&a.globs, strings.concatenate({"!", v.value})) }
+		return nil
+	}},
 	{long = "glob-case-insensitive", negated = "no-glob-case-insensitive", is_switch = true, update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
 		a.glob_case_insensitive = sw(v); return nil
 	}},
@@ -466,6 +472,11 @@ FLAGS := [?]Flag{
 	}},
 	{long = "max-columns-preview", negated = "no-max-columns-preview", is_switch = true, update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
 		a.max_columns_preview = sw(v); return nil
+	}},
+	// --max-bytes (ripgrep 16.0.0's #3035): the bytes read from each haystack
+	{long = "max-bytes", update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
+		n := convert_u64(v.value) or_return
+		a.max_bytes = n; return nil
 	}},
 	{long = "max-count", short = 'm', update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
 		n := convert_u64(v.value) or_return

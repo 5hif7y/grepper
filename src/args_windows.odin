@@ -67,3 +67,19 @@ stdin_is_terminal :: proc(h: win32.HANDLE) -> bool {
 	is_msys := strings.contains(name, "msys-") || strings.contains(name, "cygwin-")
 	return is_msys && strings.contains(name, "-pty")
 }
+
+// std::env::var_os on Windows: a variable set to the empty string is set (Odin's lookup_env
+// takes GetEnvironmentVariableW's 0 for both); ERROR_ENVVAR_NOT_FOUND alone means unset
+env_lookup :: proc(name: string, allocator := context.allocator) -> (value: string, found: bool) {
+	wname := win32.utf8_to_wstring(name, context.temp_allocator)
+	win32.SetLastError(0)
+	n := win32.GetEnvironmentVariableW(wname, nil, 0)
+	if n == 0 {
+		return "", win32.GetLastError() != win32.ERROR_ENVVAR_NOT_FOUND
+	}
+	buf := make([]u16, n, context.temp_allocator)
+	m := win32.GetEnvironmentVariableW(wname, raw_data(buf), n)
+	s, err := win32.utf16_to_utf8(buf[:m], allocator)
+	if err != nil { return "", true }
+	return s, true
+}

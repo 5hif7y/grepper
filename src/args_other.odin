@@ -33,3 +33,8 @@ is_readable_stdin :: proc() -> bool {
 	log_debug("grep_cli", fmt.tprintf("for heuristic stdin detection on Unix, found that is_file=%v, is_fifo=%v and is_socket=%v, and thus concluded that is_stdin_readable=%v", is_file, is_fifo, is_socket, is_readable))
 	return is_readable
 }
+
+// std::env::var_os: set, possibly to the empty string
+env_lookup :: proc(name: string, allocator := context.allocator) -> (value: string, found: bool) {
+	return os.lookup_env(name, allocator)
+}

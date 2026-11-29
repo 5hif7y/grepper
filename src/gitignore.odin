@@ -25,6 +25,8 @@ Gitignore :: struct {
 	num_ignores:      int,
 	num_whitelists:   int,
 	case_insensitive: bool,
+	// GitignoreBuilder's allow_unclosed_class: on for ignore files, off for overrides
+	strict_classes:   bool,
 }
 
 gitignore_new :: proc(root: string, case_insensitive := false) -> ^Gitignore {
@@ -116,7 +118,7 @@ gitignore_add_line :: proc(g: ^Gitignore, line_in: string, from: Maybe(string) =
 	if strings.has_suffix(actual, "/**") {
 		actual = strings.concatenate({actual, "/*"})
 	}
-	opts := Glob_Options{literal_separator = true, case_insensitive = g.case_insensitive, backslash_escape = true}
+	opts := Glob_Options{literal_separator = true, case_insensitive = g.case_insensitive, backslash_escape = true, allow_unclosed_class = !g.strict_classes}
 	m, gerr, lo, hi := glob_compile(actual, opts)
 	if gerr != .None {
 		return strings.concatenate({"error parsing glob '", glob.original, "': ", glob_error_string(gerr, lo, hi)})
@@ -340,6 +342,11 @@ gitignore_glob_debug :: proc(g: ^Gitignore_Glob) -> string {
 // ~/.config/git/config), else $XDG_CONFIG_HOME/git/ignore (or ~/.config/git/ignore)
 gitconfig_excludes_path :: proc() -> (path: string, ok: bool) {
 	home := home_dir()
+	if g := os.get_env("GIT_CONFIG_GLOBAL", context.allocator); g != "" {
+		if data, e := os.read_entire_file(g, context.allocator); e == nil {
+			if p, found := parse_excludes_file(string(data), home); found { return p, true }
+		}
+	}
 	if home != "" {
 		if data, e := os.read_entire_file(strings.concatenate({home, SEP, ".gitconfig"}), context.allocator); e == nil {
 			if p, found := parse_excludes_file(string(data), home); found { return p, true }
@@ -351,8 +358,14 @@ gitconfig_excludes_path :: proc() -> (path: string, ok: bool) {
 		if data, e := os.read_entire_file(strings.concatenate({xdg, SEP, "git/config"}), context.allocator); e == nil {
 			if p, found := parse_excludes_file(string(data), home); found { return p, true }
 		}
-		return strings.concatenate({xdg, SEP, "git/ignore"}), true
 	}
+	// the system config, lowest: GIT_CONFIG_SYSTEM, else /etc/gitconfig
+	sys := os.get_env("GIT_CONFIG_SYSTEM", context.allocator)
+	if sys == "" { sys = "/etc/gitconfig" }
+	if data, e := os.read_entire_file(sys, context.allocator); e == nil {
+		if p, found := parse_excludes_file(string(data), home); found { return p, true }
+	}
+	if xdg != "" { return strings.concatenate({xdg, SEP, "git/ignore"}), true }
 	return "", false
 }
 
@@ -386,8 +399,13 @@ parse_excludes_file :: proc(data, home: string) -> (path: string, ok: bool) {
 		bad := false
 		for c in transmute([]u8)s { if is_ws(c) { bad = true } }
 		if bad { continue }
-		if home != "" {
-			s, _ = strings.replace_all(s, "~", home)
+		// a leading ~, alone or before a separator, is the home directory (fix over 14.1.1,
+		// ripgrep 16.0.0's #3592: every ~ was replaced, so C:/PROGRA~1/foo broke)
+		if home != "" && strings.has_prefix(s, "~") {
+			rest := s[1:]
+			if rest == "" || rest[0] == '/' || (ODIN_OS == .Windows && rest[0] == '\\') {
+				s = strings.concatenate({home, rest})
+			}
 		}
 		return s, true
 	}

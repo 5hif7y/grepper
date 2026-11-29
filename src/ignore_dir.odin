@@ -88,7 +88,7 @@ create_gitignore :: proc(sh: ^Ignore_Shared, dir, dir_for_file: string, names: [
 	return g
 }
 
-Ignore_File :: enum { Git, Gitignore, Ignore, Rgignore }
+Ignore_File :: enum { Git, Gitignore, Ignore, Rgignore, Jj }
 Ignore_Files :: bit_set[Ignore_File]
 
 // Path::join: the separator is added unless dir already ends with one
@@ -115,10 +115,14 @@ ignore_add_child :: proc(parent: ^Ignore_Node, dir: string, present: Maybe(Ignor
 		if p, ok := present.?; ok {
 			n.has_git = .Git in p
 			if n.has_git { git_is_file = os.is_file(path_join(dir, ".git")) }
+			// a Jujutsu repository counts as a git one (ripgrep 15.0.0, #2842; looked for only
+			// when git matters, #3212)
+			n.has_git = n.has_git || .Jj in p
 		} else {
 			g := path_join(dir, ".git")
 			n.has_git = os.exists(g)
 			git_is_file = n.has_git && os.is_file(g)
+			n.has_git = n.has_git || os.exists(path_join(dir, ".jj"))
 		}
 	}
 	pres: ^Ignore_Files
@@ -196,7 +200,7 @@ ignore_add_parents :: proc(root: ^Ignore_Node, path: string, cache: ^map[string]
 		ignore_log_prefix = ""
 		n.is_absolute_parent = true
 		n.absolute_base = abs
-		n.has_git = o.require_git && o.git_ignore && os.exists(path_join(a, ".git"))
+		n.has_git = o.require_git && o.git_ignore && (os.exists(path_join(a, ".git")) || os.exists(path_join(a, ".jj")))
 		ig = n
 		chain[a] = n
 	}

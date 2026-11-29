@@ -322,6 +322,7 @@ walk_dir :: proc(w: ^Walker, ig: ^Ignore_Node, dir: string, depth: int) {
 	for e in entries {
 		switch e.name {
 		case ".git": present += {.Git}
+		case ".jj": present += {.Jj}
 		case ".gitignore": present += {.Gitignore}
 		case ".ignore": present += {.Ignore}
 		case ".rgignore": present += {.Rgignore}

@@ -25,6 +25,9 @@ Glob_Options :: struct {
 	literal_separator: bool,
 	backslash_escape:  bool,
 	empty_alternates:  bool,
+	// globset's allow_unclosed_class (ripgrep 16.0.0, #3127): a [ with no ] is a literal, and
+	// so is every [ after it, as git reads a .gitignore; off for -g, types and --pre-glob
+	allow_unclosed_class: bool,
 }
 
 // globset's default: backslash escapes everywhere but on Windows, where `\` is a separator
@@ -70,6 +73,7 @@ Glob_Parser :: struct {
 	opts:    Glob_Options,
 	err:     Glob_Error_Kind,
 	err_lo, err_hi: rune,
+	found_unclosed_class: bool,
 }
 
 @(private="file")
@@ -114,7 +118,8 @@ glob_parse :: proc(glob: string, opts: Glob_Options) -> (tokens: [dynamic]Glob_T
 		switch c {
 		case '?': ok = gp_push(&p, {kind = .Any})
 		case '*': ok = gp_parse_star(&p)
-		case '[': ok = gp_parse_class(&p)
+		case '[':
+			if p.found_unclosed_class { ok = gp_push(&p, {kind = .Literal, c = '['}) } else { ok = gp_parse_class(&p) }
 		case '{':
 			if len(p.stack) > 1 { p.err = .Nested_Alternates; ok = false } else { append(&p.stack, [dynamic]Glob_Token{}) }
 		case '}':
@@ -192,6 +197,8 @@ gp_parse_star :: proc(p: ^Glob_Parser) -> bool {
 
 @(private="file")
 gp_parse_class :: proc(p: ^Glob_Parser) -> bool {
+	// the state after the [, for an unclosed class read as a literal
+	saved_i, saved_prev, saved_cur := p.i, p.prev, p.cur
 	ranges: [dynamic][2]rune
 	negated := false
 	if n, ok := gp_peek(p); ok && (n == '!' || n == '^') {
@@ -202,7 +209,29 @@ gp_parse_class :: proc(p: ^Glob_Parser) -> bool {
 	in_range := false
 	for {
 		c, ok := gp_bump(p)
-		if !ok { p.err = .Unclosed_Class; return false }
+		if !ok {
+			if p.opts.allow_unclosed_class {
+				p.i, p.prev, p.cur = saved_i, saved_prev, saved_cur
+				p.found_unclosed_class = true
+				return gp_push(p, {kind = .Literal, c = '['})
+			}
+			p.err = .Unclosed_Class
+			return false
+		}
+		// a POSIX class, [[:name:]] (ripgrep 16.0.0, #2962): its ASCII ranges; any other
+		// [ is itself
+		if c == '[' && !in_range {
+			if n, has := gp_peek(p); has && n == ':' {
+				if cls, valid := gp_posix_class(p); valid {
+					append(&ranges, ..cls)
+				} else {
+					append(&ranges, [2]rune{'[', '['})
+				}
+				in_range = false
+				first = false
+				continue
+			}
+		}
 		switch c {
 		case ']':
 			if first {
@@ -657,4 +686,66 @@ nfa_is_match :: proc(m: ^Glob_Matcher, path: []u8) -> bool {
 		if m.states[s].kind == .Match { return true }
 	}
 	return false
+}
+
+// try_parse_posix_class, just after the [ with a : next: the name (lowercase ASCII, under 8
+// characters) and :], whose ranges come back. A name not of that form restores the parser;
+// one of that form but unknown is consumed, and the [ is then a literal (as globset)
+@(private="file")
+gp_posix_class :: proc(p: ^Glob_Parser) -> (ranges: [][2]rune, ok: bool) {
+	saved_i, saved_prev, saved_cur := p.i, p.prev, p.cur
+	restore :: proc(p: ^Glob_Parser, i: int, prev, cur: Maybe(rune)) { p.i, p.prev, p.cur = i, prev, cur }
+	if c, has := gp_bump(p); !has || c != ':' {
+		restore(p, saved_i, saved_prev, saved_cur)
+		return nil, false
+	}
+	name: [8]u8
+	n := 0
+	for {
+		c, has := gp_bump(p)
+		if has && c == ':' {
+			if nx, more := gp_peek(p); more && nx == ']' {
+				gp_bump(p)
+				return posix_class_ranges(string(name[:n]))
+			}
+		}
+		if has && c >= 'a' && c <= 'z' && n < 8 {
+			name[n] = u8(c)
+			n += 1
+			continue
+		}
+		restore(p, saved_i, saved_prev, saved_cur)
+		return nil, false
+	}
+}
+
+@(private="file")
+posix_class_ranges :: proc(name: string) -> (r: [][2]rune, ok: bool) {
+	@(static, rodata) ALNUM := [?][2]rune{{'0', '9'}, {'A', 'Z'}, {'a', 'z'}}
+	@(static, rodata) ALPHA := [?][2]rune{{'A', 'Z'}, {'a', 'z'}}
+	@(static, rodata) BLANK := [?][2]rune{{'\t', '\t'}, {' ', ' '}}
+	@(static, rodata) CNTRL := [?][2]rune{{0x00, 0x1f}, {0x7f, 0x7f}}
+	@(static, rodata) DIGIT := [?][2]rune{{'0', '9'}}
+	@(static, rodata) GRAPH := [?][2]rune{{'!', '~'}}
+	@(static, rodata) LOWER := [?][2]rune{{'a', 'z'}}
+	@(static, rodata) PRINT := [?][2]rune{{' ', '~'}}
+	@(static, rodata) PUNCT := [?][2]rune{{'!', '/'}, {':', '@'}, {'[', '`'}, {'{', '~'}}
+	@(static, rodata) SPACE := [?][2]rune{{'\t', '\r'}, {' ', ' '}}
+	@(static, rodata) UPPER := [?][2]rune{{'A', 'Z'}}
+	@(static, rodata) XDIGIT := [?][2]rune{{'0', '9'}, {'A', 'F'}, {'a', 'f'}}
+	switch name {
+	case "alnum": return ALNUM[:], true
+	case "alpha": return ALPHA[:], true
+	case "blank": return BLANK[:], true
+	case "cntrl": return CNTRL[:], true
+	case "digit": return DIGIT[:], true
+	case "graph": return GRAPH[:], true
+	case "lower": return LOWER[:], true
+	case "print": return PRINT[:], true
+	case "punct": return PUNCT[:], true
+	case "space": return SPACE[:], true
+	case "upper": return UPPER[:], true
+	case "xdigit": return XDIGIT[:], true
+	}
+	return nil, false
 }

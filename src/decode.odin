@@ -34,6 +34,9 @@ Byte_Source :: struct {
 	header:     [8]u8,
 	header_len: int,
 	header_pos: int,
+	// --max-bytes (Read::take): with limited, the bytes still to hand out
+	limited:    bool,
+	remaining:  i64,
 }
 
 // std::sys::stdio's STDIN_BUF_SIZE: on Windows MAX_BUFFER_SIZE / 2 * 3 (room for a console's
@@ -41,7 +44,19 @@ Byte_Source :: struct {
 STDIN_BUF_SIZE :: 8192 / 2 * 3 when ODIN_OS == .Windows else 8 * (1 << 10)
 
 @(private="file")
-source_read :: proc(s: ^Byte_Source, buf: []u8) -> (n: int, err: os.Error) {
+source_read :: proc(s: ^Byte_Source, buf_in: []u8) -> (n: int, err: os.Error) {
+	buf := buf_in
+	if s.limited {
+		if s.remaining <= 0 { return 0, nil }
+		if i64(len(buf)) > s.remaining { buf = buf[:s.remaining] }
+	}
+	n, err = source_read_raw(s, buf)
+	if s.limited { s.remaining -= i64(n) }
+	return
+}
+
+@(private="file")
+source_read_raw :: proc(s: ^Byte_Source, buf: []u8) -> (n: int, err: os.Error) {
 	if s.is_slice {
 		n = min(len(buf), len(s.data) - s.pos)
 		copy(buf[:n], s.data[s.pos:s.pos + n])

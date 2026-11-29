@@ -49,6 +49,7 @@ Hi_Args :: struct {
 	max_columns:          Maybe(u64),
 	max_columns_preview:  bool,
 	max_count:            Maybe(u64),
+	max_bytes:            Maybe(u64),   // --max-bytes
 	mmap:                 bool,
 	encoding:             Encoding_Mode,   // -E: auto (BOM sniffing), a label, or none
 	encoding_value:       Encoding,        // the label's, with .Some
@@ -252,6 +253,7 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	if len(low.globs) > 0 || len(low.iglobs) > 0 {
 		cwd, _ := os.get_working_directory(context.allocator)
 		g := gitignore_new(cwd)
+		g.strict_classes = true
 		g.case_insensitive = low.glob_case_insensitive
 		for glob in low.globs {
 			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
@@ -270,15 +272,25 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	if len(low.pre_glob) > 0 {
 		cwd, _ := os.get_working_directory(context.allocator)
 		g := gitignore_new(cwd)
+		g.strict_classes = true
 		for glob in low.pre_glob {
 			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
 		}
 		gitignore_log_built(g)
 		h.pre_globs = g
 	}
+	env_threads: Maybe(int)
+	if low.threads == nil {
+		e: string
+		env_threads, e = threads_from_env()
+		if e != "" { return h, e }
+	}
 	if low.sort != nil || h.is_one_file {
 		h.threads = 1
 	} else if n, ok := low.threads.?; ok {
+		h.threads = n
+	} else if n, ok := env_threads.?; ok {
+		log_trace("grepper::flags::hiargs", fmt.tprintf("using thread count %d from GREP_THREADS environment variable", n))
 		h.threads = n
 	} else {
 		h.threads = min(max(1, os.get_processor_core_count()), 12)
@@ -345,6 +357,7 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	h.engine = low.engine
 	h.search_zip = low.search_zip
 	h.max_count = low.max_count
+	h.max_bytes = low.max_bytes
 	h.multiline = low.multiline
 	h.no_ignore_dot = low.no_ignore_dot
 	h.no_ignore_exclude = low.no_ignore_exclude
@@ -397,4 +410,31 @@ debug_mode :: proc(m: Mode) -> string {
 		return strings.concatenate({"Generate(", names[m.generate], ")"}, context.temp_allocator)
 	}
 	return ""
+}
+
+// threads_from_env: GREP_THREADS as a usize (str::parse: an optional +, then digits), none when
+// unset or 0; anything else is an error naming the value
+threads_from_env :: proc() -> (n: Maybe(int), err: string) {
+	raw, found := env_lookup("GREP_THREADS")
+	if !found { return nil, "" }
+	b: strings.Builder
+	write_lossy(&b, raw)
+	lossy := strings.to_string(b)
+	fail :: proc(lossy, why: string) -> (Maybe(int), string) {
+		return nil, strings.concatenate({"invalid GREP_THREADS value: ", debug_str(lossy), ": ", why})
+	}
+	t := lossy
+	if strings.has_prefix(t, "+") { t = t[1:] }
+	if len(lossy) == 0 { return fail(lossy, "cannot parse integer from empty string") }
+	if len(t) == 0 { return fail(lossy, "invalid digit found in string") }
+	v: u64 = 0
+	for c in transmute([]u8)t {
+		if c < '0' || c > '9' { return fail(lossy, "invalid digit found in string") }
+		d := u64(c - '0')
+		if v > (max(u64) - d) / 10 { return fail(lossy, "number too large to fit in target type") }
+		v = v * 10 + d
+	}
+	if v == 0 { return nil, "" }
+	if v > u64(max(int)) { return fail(lossy, "number too large to fit in target type") }
+	return int(v), ""
 }

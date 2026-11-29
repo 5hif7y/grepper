@@ -78,10 +78,13 @@ semantics.
 
 ### Known differences from ripgrep
 
-- **`-i`, `\d \w \s`:** ASCII only. ripgrep's are Unicode. They come from the interim regex
-  engine and are lifted by the regex-automata port.
-- **Filters:** no `--glob`/`-g`, `--type`, `-w`/`-x`, `-r` or `-U` yet, and ignore files
-  in parent directories and the global gitignore (`core.excludesFile`) are not read yet.
+- **`-P`:** grepper runs a port of PCRE2's interpreter; ripgrep runs PCRE2's JIT. The two
+  answer differently in a few places (a recursion loop's error, invalid UTF-8, a search that
+  starts inside a character), listed in [docs/PARITY.md](docs/PARITY.md) section 5b, and the
+  interpreter is slower.
+- **ripgrep's bugs:** grepper fixes the ones in [docs/PARITY.md](docs/PARITY.md) section 6
+  instead of copying them.
+- The rest of what is not done yet is in [docs/PARITY.md](docs/PARITY.md), under Pending.
 
 ## Building
 

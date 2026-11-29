@@ -15,6 +15,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 FIX = os.path.join(HERE, "fixtures")
+# --hostname-bin's programs (written by write_fixtures): one printing a padded name, one
+# printing nothing (the platform's hostname is used then)
+HOSTBIN = os.path.join(FIX, "hostbin.bat" if os.name == "nt" else "hostbin")
+HOSTEMPTY = os.path.join(FIX, "hostempty.bat" if os.name == "nt" else "hostempty")
 
 FILES = {
     "plain.txt": b"alpha beta\ngamma delta\nalpha again\n\nlast line alpha",
@@ -50,6 +54,8 @@ FILES = {
     "long.txt": b"".join(b"line %d %s\n" % (i, b"needle" if i % 97 == 0 else b"hay") for i in range(5000)),
     "utf8.txt": "café ü naïve\nnothing\nCAFÉ\n".encode(),
     "cjk.txt": "日本語 テキスト\n中文\n".encode(),
+    # a name with a space, a non-ASCII letter and URL delimiters, for the hyperlink path
+    "hyper ü%#.txt": b"alpha in a hyperlinked file\n",
     # PCRE2's match limit on its second line ((a+)+$ backtracks over 42 a's)
     "limit.txt": b"first alpha\n" + b"a" * 42 + b"b\nlast alpha\n",
     # ripgrep 16.0.0's regression test for #3503: a look-ahead that reaches past MAX_LOOK_AHEAD
@@ -101,6 +107,8 @@ TREE = {
     # a NUL past ripgrep's first 64 KiB fill: the lines before it are printed, then a warning
     "late_nul.txt": b"alpha line\n" * 7000 + b"\x00alpha after\n",
 }
+
+HL = ["--color", "always", "--hyperlink-format"]
 
 CASES = [
     # (name, args); paths are relative to tests/fixtures
@@ -288,6 +296,48 @@ CASES = [
     ("engine auto, both refuse", ["--engine", "auto", "a(?<=x(", "plain.txt"]),
     ("engine auto, the size limit falls back to PCRE2", ["--engine", "auto", "-c", "\\w{10000}", "plain.txt"]),
     ("default engine, the PCRE2 hint", ["(a)\\1", "plain.txt"]),
+    # --hyperlink-format (F7): written only with colours, so --color always (the output is piped)
+    ("hyperlink default", HL + ["default", "-n", "alpha", "plain.txt", "crlf.txt"]),
+    ("hyperlink default, one file (no path, no link)", HL + ["default", "-n", "alpha", "plain.txt"]),
+    ("hyperlink vscode", HL + ["vscode", "-H", "-n", "--column", "alpha", "plain.txt"]),
+    ("hyperlink vscode, heading", HL + ["vscode", "--heading", "-n", "alpha", "plain.txt", "crlf.txt"]),
+    ("hyperlink vscode, heading without line numbers", HL + ["vscode", "--heading", "-N", "alpha", "plain.txt"]),
+    ("hyperlink default, heading", HL + ["default", "--heading", "-n", "alpha", "plain.txt", "crlf.txt"]),
+    ("hyperlink file (host)", HL + ["file", "-l", "alpha", "plain.txt", "crlf.txt"]),
+    ("hyperlink kitty, count", HL + ["kitty", "-c", "alpha", "plain.txt", "crlf.txt", "empty.txt"]),
+    ("hyperlink grep+, files without match", HL + ["grep+", "--files-without-match", "alpha", "plain.txt", "empty.txt"]),
+    ("hyperlink macvim, only matching", HL + ["macvim", "-H", "-o", "-b", "a[lp]", "plain.txt"]),
+    ("hyperlink textmate, context", HL + ["textmate", "-H", "-C1", "-n", "gamma", "plain.txt"]),
+    ("hyperlink vscode-insiders, vimgrep", HL + ["vscode-insiders", "--vimgrep", "alpha", "plain.txt"]),
+    ("hyperlink vscodium, null", HL + ["vscodium", "-0", "-l", "alpha", "plain.txt", "crlf.txt"]),
+    ("hyperlink custom", HL + ["x-test+1.a://{host}{wslprefix}{path}?l={line}&c={column}&{{x}}", "-H", "-n", "alpha", "plain.txt"]),
+    ("hyperlink custom, path only", HL + ["x://{path}", "-c", "alpha", "plain.txt", "crlf.txt"]),
+    ("hyperlink none", HL + ["none", "-H", "-n", "alpha", "plain.txt"]),
+    ("hyperlink, no colour", ["--hyperlink-format", "vscode", "-H", "-n", "alpha", "plain.txt"]),
+    ("hyperlink, colour never", ["--color", "never", "--hyperlink-format", "vscode", "-H", "-n", "alpha", "plain.txt"]),
+    ("hyperlink, colour ansi", ["--color", "ansi", "--hyperlink-format", "vscode", "-H", "-n", "alpha", "plain.txt"]),
+    ("hyperlink, a path to encode", HL + ["vscode", "-H", "alpha", "hyper ü%#.txt"]),
+    ("hyperlink, path separator", HL + ["default", "--path-separator", "/", "-l", "alpha", "tree/src/deep/er/file.txt", "plain.txt"]),
+    ("hyperlink, binary file", HL + ["default", "-H", "alpha", "binary.bin"]),
+    ("hyperlink, files", HL + ["default", "--files", "--sort", "path", "tree/src"]),
+    ("hyperlink, files with null", HL + ["kitty", "--files", "-0", "--sort", "path", "tree/docs"]),
+    ("hyperlink, multi line", HL + ["vscode", "-H", "-U", "-n", "beta\\ngamma", "plain.txt"]),
+    ("hyperlink, replace", HL + ["vscode", "-H", "-r", "X", "alpha", "plain.txt"]),
+    ("hyperlink host from a program", HL + ["file", "--hostname-bin", HOSTBIN, "-l", "alpha", "plain.txt", "crlf.txt"]),
+    ("hyperlink host, the program prints nothing", HL + ["file", "--hostname-bin", HOSTEMPTY, "-l", "alpha", "plain.txt"]),
+    ("hyperlink host, a relative path to the program", HL + ["file", "--hostname-bin", "./" + os.path.basename(HOSTBIN), "-l", "alpha", "plain.txt"]),
+    ("hyperlink host, no such program", HL + ["file", "--hostname-bin", "./no-such-hostbin", "-l", "alpha", "plain.txt"]),
+    ("hyperlink error, unknown variable", ["--hyperlink-format", "x://{path}{nope}", "alpha", "plain.txt"]),
+    ("hyperlink error, unknown alias", ["--hyperlink-format", "nope", "alpha", "plain.txt"]),
+    ("hyperlink error, no path", ["--hyperlink-format", "x://{line}", "alpha", "plain.txt"]),
+    ("hyperlink error, column without line", ["--hyperlink-format", "x://{path}{column}", "alpha", "plain.txt"]),
+    ("hyperlink error, bad scheme", ["--hyperlink-format", "x y://{path}", "alpha", "plain.txt"]),
+    ("hyperlink error, empty scheme", ["--hyperlink-format", "://{path}", "alpha", "plain.txt"]),
+    ("hyperlink error, no scheme", ["--hyperlink-format", "{path}", "alpha", "plain.txt"]),
+    ("hyperlink error, unclosed", ["--hyperlink-format", "x://{path", "alpha", "plain.txt"]),
+    ("hyperlink error, unopened", ["--hyperlink-format", "x://{path}}", "alpha", "plain.txt"]),
+    ("hyperlink error, empty variable", ["--hyperlink-format", "x://{}{path}", "alpha", "plain.txt"]),
+    ("hyperlink empty format", ["--color", "always", "--hyperlink-format", "", "-H", "alpha", "plain.txt"]),
     ("size limit", ["--regex-size-limit", "100", "-c", "\\w", "plain.txt"]),
     ("size limit, human", ["--regex-size-limit", "1M", "-c", "\\w+", "plain.txt"]),
     ("size limit, literals build no NFA", ["--regex-size-limit", "0", "-c", "alpha|gamma", "plain.txt"]),
@@ -825,6 +875,14 @@ def write_tree(name, files, mtimes=False):
     return tree
 
 
+# ripgrep 15.0.0's #3526: a path byte outside valid UTF-8 is percent-encoded in a hyperlink
+# (rg 14.1.1 copied it into the escape sequence as it is). Unix only: Windows paths are UTF-16.
+if os.name != "nt":
+    RG_BUGS.append(("hyperlink, a path that is not UTF-8", "U3526",
+                    ["--color", "always", "--hyperlink-format", "x://{path}", "-l", "alpha", "badname"], "", False,
+                    (0, b"\x1b]8;;x://" + os.fsencode(os.path.realpath(FIX)) + b"/badname/bad%FF.txt\x1b\\"
+                        b"\x1b[0m\x1b[35mbadname/bad\xff.txt\x1b[0m\x1b]8;;\x1b\\\n")))
+
 def write_fixtures():
     os.makedirs(FIX, exist_ok=True)
     # the fixtures are a git repository of their own: rg and grepper read .gitignore files
@@ -847,6 +905,20 @@ def write_fixtures():
     write_tree("tree6", TREE6)
     with open(os.path.join(FIX, "extra.ignore"), "wb") as f:
         f.write(b"c.txt\n*.py\n")
+    for name, body in ((HOSTBIN, "  hyper-host  "), (HOSTEMPTY, None)):
+        path = name
+        with open(path, "w", newline="") as f:
+            if os.name == "nt":
+                f.write("@echo off\r\n" + ("echo " + body + "\r\n" if body else ""))
+            else:
+                f.write("#!/bin/sh\n" + ("echo '" + body + "'\n" if body else ""))
+        if os.name != "nt":
+            os.chmod(path, 0o755)
+    if os.name != "nt":
+        bad = os.path.join(os.fsencode(FIX), b"badname")
+        os.makedirs(bad, exist_ok=True)
+        with open(os.path.join(bad, b"bad\xff.txt"), "wb") as f:
+            f.write(b"alpha\n")
     if os.name == "nt":
         import ctypes
         ctypes.windll.kernel32.SetFileAttributesW(os.path.join(tree2, "hiddenattr.txt"), 2)

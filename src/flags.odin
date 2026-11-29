@@ -100,7 +100,7 @@ Low_Args :: struct {
 	heading:              Maybe(bool),
 	hidden:               bool,
 	hostname_bin:         string,
-	hyperlink_format:     string,
+	hyperlink_format:     Hyperlink_Format,
 	iglobs:               [dynamic]string,
 	ignore_file:          [dynamic]string,
 	ignore_file_case_insensitive: bool,
@@ -417,7 +417,9 @@ FLAGS := [?]Flag{
 		a.hostname_bin = v.value; return nil
 	}},
 	{long = "hyperlink-format", update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
-		a.hyperlink_format = v.value; return nil
+		f, e := hyperlink_format_parse(v.value)
+		if e != "" { return strings.concatenate({"invalid hyperlink format: ", e}) }
+		a.hyperlink_format = f; return nil
 	}},
 	{long = "iglob", update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
 		append(&a.iglobs, v.value); return nil

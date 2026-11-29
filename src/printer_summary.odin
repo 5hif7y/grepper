@@ -32,6 +32,7 @@ Summary_Sink :: struct {
 	p:                  ^Summary_Printer,
 	m:                  ^Matcher,
 	path:               Maybe([]u8),
+	hyper:              Hyperlink_Path,
 	match_count:        u64,
 	binary_byte_offset: Maybe(int),
 	has_stats:          bool,
@@ -46,6 +47,7 @@ summary_sink_with_path :: proc(p: ^Summary_Printer, m: ^Matcher, path: string) -
 	s.has_stats = p.config.stats || p.config.kind == .Count_Matches
 	if !p.config.path && !requires_path { return }
 	s.path = printer_path(path, p.config.separator_path)
+	s.hyper.src = path
 	return
 }
 
@@ -104,7 +106,9 @@ summary_finish :: proc(s: ^Summary_Sink, searcher: ^Searcher, byte_count: int, b
 	show_count := !s.p.config.exclude_zero || s.match_count > 0
 	write_path :: proc(s: ^Summary_Sink) {
 		if path, ok := s.path.?; ok {
+			link := hyperlink_begin(&s.p.out, &s.hyper, nil, nil)
 			out_spec(&s.p.out, s.p.config.colors.path, path)
+			hyperlink_end(&s.p.out, link)
 		}
 	}
 	write_line_term :: proc(s: ^Summary_Sink, searcher: ^Searcher) {

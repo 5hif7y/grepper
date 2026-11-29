@@ -97,7 +97,6 @@ Hi_Args :: struct {
 unsupported :: proc(low: ^Low_Args) -> string {
 	if low.mode.kind == .Generate { return "--generate" }
 	if low.encoding == .Some && !encoding_supported(low.encoding_value) { return "-E with a CJK encoding" }
-	if low.hyperlink_format != "" { return "--hyperlink-format" }
 	return ""
 }
 

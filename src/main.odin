@@ -95,6 +95,7 @@ run :: proc(args: []string) -> int {
 		eprint_error(herr)
 		return 2
 	}
+	hyperlink_config_init(low.hyperlink_format, low.hostname_bin)
 	matched := false
 	switch h.mode.kind {
 	case .Search:

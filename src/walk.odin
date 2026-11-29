@@ -101,7 +101,11 @@ consume :: proc(c: ^Consumer, hay: Haystack) {
 		sync.unlock(&sh.out_lock)
 		if quit { sync.atomic_store(&sh.quit, true); return }
 		term := sh.h.path_terminator.? or_else '\n'
+		// PathPrinter: the path inside its hyperlink
+		hp := Hyperlink_Path{src = hay.path}
+		link := hyperlink_begin(&c.o, &hp, nil, nil)
 		out_spec(&c.o, sh.h.colors.path, printer_path(hay.path, sh.h.path_separator))
+		hyperlink_end(&c.o, link)
 		out_write(&c.o, []u8{term})
 		free_all(context.temp_allocator)
 		if len(c.o.buf) >= OUT_STREAM_AT {

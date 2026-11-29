@@ -6,7 +6,7 @@ import "core:time"
 // grep-printer's standard printer (crates/printer/src/standard.rs, ripgrep 14.1.1): matching
 // and context lines with their prelude (path, line number, column, byte offset), colours,
 // -o, --vimgrep, -M, --trim, context and file separators, and the binary data messages.
-// Multi line output (-U) and hyperlinks are not ported yet.
+// Hyperlinks (--hyperlink-format) through hyperlink.odin.
 
 Standard_Config :: struct {
 	colors:                  Color_Specs,
@@ -43,6 +43,7 @@ Standard_Sink :: struct {
 	p:                       ^Standard_Printer,
 	m:                       ^Matcher,
 	path:                    Maybe([]u8),
+	hyper:                   Hyperlink_Path,   // the path's hyperlink, once
 	match_count:             u64,
 	after_context_remaining: u64,
 	binary_byte_offset:      Maybe(int),
@@ -60,7 +61,10 @@ standard_needs_match_granularity :: proc(p: ^Standard_Printer) -> bool {
 standard_sink_with_path :: proc(p: ^Standard_Printer, m: ^Matcher, path: string) -> (s: Standard_Sink) {
 	s.p = p
 	s.m = m
-	if p.config.path { s.path = printer_path(path, p.config.separator_path) }
+	if p.config.path {
+		s.path = printer_path(path, p.config.separator_path)
+		s.hyper.src = path
+	}
 	s.needs_match_granularity = standard_needs_match_granularity(p)
 	return
 }
@@ -411,6 +415,10 @@ std_write_prelude :: proc(i: ^Std_Impl, absolute_byte_offset: int, line_number: 
 		next^ = .None
 	}
 	out := &i.s.p.out
+	link := false
+	if i.s.path != nil && (hyperlink_config.format.line_dependent || !cfg(i).heading) {
+		link = hyperlink_begin(out, &i.s.hyper, line_number, column)
+	}
 	if !cfg(i).heading {
 		if path, ok := i.s.path.?; ok {
 			write_sep(i, &next, sep)
@@ -441,6 +449,7 @@ std_write_prelude :: proc(i: ^Std_Impl, absolute_byte_offset: int, line_number: 
 		out_reset(out)
 		next = .Field
 	}
+	hyperlink_end(out, link)
 	write_sep(i, &next, sep)
 }
 
@@ -547,13 +556,20 @@ std_write_exceeded_line :: proc(i: ^Std_Impl, bytes: []u8, line: Range, matches:
 
 std_write_path_line :: proc(i: ^Std_Impl) {
 	if path, ok := i.s.path.?; ok {
-		out_spec(&i.s.p.out, cfg(i).colors.path, path)
+		std_write_path_hyperlink(i, path)
 		if t, has := cfg(i).path_terminator.?; has {
 			w(i, []u8{t})
 		} else {
 			std_write_line_term(i)
 		}
 	}
+}
+
+// write_path_hyperlink: the coloured path inside its hyperlink (line and column 1)
+std_write_path_hyperlink :: proc(i: ^Std_Impl, path: []u8) {
+	link := hyperlink_begin(&i.s.p.out, &i.s.hyper, nil, nil)
+	out_spec(&i.s.p.out, cfg(i).colors.path, path)
+	hyperlink_end(&i.s.p.out, link)
 }
 
 std_write_search_prelude :: proc(i: ^Std_Impl) {
@@ -573,7 +589,7 @@ std_write_binary_message :: proc(i: ^Std_Impl, offset: int) {
 	kind := i.searcher.binary.kind
 	if kind == .None { return }
 	if path, ok := i.s.path.?; ok {
-		out_spec(&i.s.p.out, cfg(i).colors.path, path)
+		std_write_path_hyperlink(i, path)
 		ws(i, ": ")
 	}
 	if kind == .Quit {

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Matías Alemán (5hif7y). SPDX-License-Identifier: MIT
 package grepper
 
+import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -339,14 +340,22 @@ walk_dir :: proc(w: ^Walker, ig: ^Ignore_Node, dir: string, depth: int) {
 		path := join(dir, e.name)
 		is_dir, is_file := e.is_dir, e.is_file
 		size := e.size
-		if e.is_link {
-			if !h.follow {
-				delete(path)
-				continue        // a symlink not followed is neither a file nor a directory
+		// a symlink not followed is neither a file nor a directory: it goes through the ignore
+		// rules, the stdout check and --max-filesize as any entry (ripgrep's walk yields it),
+		// then the haystack filter drops it
+		if e.is_link && !h.follow {
+			is_dir, is_file = false, false
+			if h.max_filesize != nil {
+				// DirEntry::metadata without following: the link's own size
+				if ls, ok := link_size(path, e); ok { size = ls }
 			}
+		} else if e.is_link {
 			fi, err := os.stat(path, context.temp_allocator)
 			if err != nil {
-				err_message(sh, haystack_path(sh, path), ": ", os_error_message(err))
+				// walkdir's error for a link it cannot follow, with the path ripgrep adds in
+				// front (the one-thread form at any thread count, as for roots: PARITY B6)
+				p := haystack_path(sh, path)
+				err_message(sh, p, ": IO error for operation on ", p, ": ", os_error_message(err))
 				delete(path)
 				continue
 			}
@@ -354,7 +363,12 @@ walk_dir :: proc(w: ^Walker, ig: ^Ignore_Node, dir: string, depth: int) {
 			size = u64(max(fi.size, 0))
 		}
 		hidden := e.name[0] == '.' || e.is_hidden
-		if ignore_matched_entry(node, path, is_dir, hidden) == .Ignore {
+		im := ignore_matched_entry(node, path, is_dir, hidden)
+		// should_skip_entry's debug lines
+		if log_debug_on() && im.verdict != .None {
+			log_debug("ignore::walk", strings.concatenate({"ignoring " if im.verdict == .Ignore else "whitelisting ", haystack_path(sh, path), ": ", ignore_match_debug(node, im)}, context.temp_allocator))
+		}
+		if im.verdict == .Ignore {
 			delete(path)
 			continue
 		}
@@ -378,6 +392,7 @@ walk_dir :: proc(w: ^Walker, ig: ^Ignore_Node, dir: string, depth: int) {
 		}
 		if !is_dir {
 			if mf, has := h.max_filesize.?; has && size > mf {
+				log_debug("ignore::walk", fmt.tprintf("ignoring %s: %d bytes", haystack_path(sh, path), size))
 				delete(path)
 				continue
 			}
@@ -412,6 +427,13 @@ walk_dir :: proc(w: ^Walker, ig: ^Ignore_Node, dir: string, depth: int) {
 			// searched by now, unless it was collected or sent to another thread
 			if w.cons != nil && !w.collect { delete(path) }
 		} else {
+			// HaystackBuilder::build: an entry that is not a file is not searched, and one that
+			// is not a directory either (a link to one counts as one) is logged
+			if log_debug_on() && !(e.is_link && os.is_dir(path)) {
+				if msg := haystack_filter_debug(path); msg != "" {
+					log_debug("grepper::haystack", strings.concatenate({"ignoring ", haystack_path(sh, path), ": failed to pass haystack filter: ", msg}, context.temp_allocator))
+				}
+			}
 			delete(path)
 		}
 	}
@@ -541,7 +563,11 @@ walk_config :: proc(h: ^Hi_Args) -> ^Ignore_Shared {
 		require_git = !h.no_require_git,
 		ignore_case_insensitive = h.ignore_file_case_insensitive,
 	}
-	if !h.no_ignore_dot { c.opts.custom_names = {".rgignore"} }
+	// the names live in static storage: a slice literal here would point into this
+	// procedure's stack frame, gone once the walk reads it (a latent bug: the walk saw garbage
+	// for .rgignore once walk_config moved before the matcher)
+	@(static, rodata) CUSTOM_NAMES := [1]string{".rgignore"}
+	if !h.no_ignore_dot { c.opts.custom_names = CUSTOM_NAMES[:] }
 	c.messages = ignore_message
 	c.overrides = h.overrides
 	c.types = &h.types
@@ -555,6 +581,7 @@ walk_config :: proc(h: ^Hi_Args) -> ^Ignore_Shared {
 				ignore_message(strings.concatenate({p, ": ", os_error_message(os.General_Error.Not_Exist)}))
 			}
 			for e in errs { ignore_message(strings.concatenate({p, ": ", e})) }
+			gitignore_log_built(g)
 			append(&c.explicit, g)
 		}
 	}
@@ -564,11 +591,11 @@ walk_config :: proc(h: ^Hi_Args) -> ^Ignore_Shared {
 
 // search (or list, with --files) every path: files directly, directories walked; returns
 // whether anything matched
-run_walk :: proc(h: ^Hi_Args, m: ^Matcher, files_mode: bool) -> bool {
+run_walk :: proc(h: ^Hi_Args, m: ^Matcher, files_mode: bool, cfg_in: ^Ignore_Shared = nil) -> bool {
 	started := time.tick_now()
 	global_hi = h
 	sh := Shared{h = h, m = m, files_mode = files_mode}
-	cfg := walk_config(h)
+	cfg := cfg_in if cfg_in != nil else walk_config(h)
 	w := Walker{sh = &sh, cfg = cfg, root_ig = ignore_root(cfg), emit = walker_emit}
 	if s, has := h.sort.?; has && !(s.kind == .Path && !s.reverse) {
 		w.collect = true

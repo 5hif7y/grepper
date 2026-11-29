@@ -80,6 +80,7 @@ Hi_Args :: struct {
 	ignore_file:          [dynamic]string,
 	ignore_file_case_insensitive: bool,
 	overrides:            ^Gitignore,
+	search_zip:           bool,
 	regex_size_limit:     int,          // grep-regex's size_limit: --regex-size-limit, or 100 MiB
 	pre:                  string,       // --pre as given
 	pre_bin:              string,       // resolved in main once the matcher is built (search_worker)
@@ -225,6 +226,57 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	h.quit_after_match = !low.stats && low.quiet
 	// take_hyperlink_config (hiargs.rs line 147, before the threads)
 	hyperlink_config_init(low.hyperlink_format, low.hostname_bin)
+	// types, globs and pre_globs (hiargs.rs, before the threads)
+	// file types: the defaults, then each --type-add/--type-clear/-t/-T in order
+	tb: Types_Builder
+	types_builder_add_defaults(&tb)
+	for c in low.type_changes {
+		switch c.kind {
+		case .Clear: types_builder_clear(&tb, c.value)
+		case .Add:
+			if e, bad := types_builder_add_def(&tb, c.value).?; bad { return h, e }
+		case .Select: types_builder_select(&tb, c.value, false)
+		case .Negate: types_builder_select(&tb, c.value, true)
+		}
+	}
+	types, terr := types_builder_build(&tb)
+	if e, bad := terr.?; bad { return h, e }
+	h.types = types
+	if log_debug_on() {
+		ms := make([]^Glob_Matcher, len(h.types.globs), context.temp_allocator)
+		for &m, i in h.types.globs { ms[i] = &m }
+		globset_log(ms)
+	}
+
+	// --glob and --iglob: gitignore lines rooted at the current directory, the verdicts
+	// inverted (Override); --glob-case-insensitive for all, --iglob always
+	if len(low.globs) > 0 || len(low.iglobs) > 0 {
+		cwd, _ := os.get_working_directory(context.allocator)
+		g := gitignore_new(cwd)
+		g.case_insensitive = low.glob_case_insensitive
+		for glob in low.globs {
+			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
+		}
+		g.case_insensitive = true
+		for glob in low.iglobs {
+			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
+		}
+		gitignore_log_built(g)
+		h.overrides = g
+	}
+	// preprocessor_globs: the same Override builder, its own globs
+	h.pre = low.pre
+	h.regex_size_limit = 100 * (1 << 20)
+	if n, has := low.regex_size_limit.?; has { h.regex_size_limit = int(min(n, u64(max(int)))) }
+	if len(low.pre_glob) > 0 {
+		cwd, _ := os.get_working_directory(context.allocator)
+		g := gitignore_new(cwd)
+		for glob in low.pre_glob {
+			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
+		}
+		gitignore_log_built(g)
+		h.pre_globs = g
+	}
 	if low.sort != nil || h.is_one_file {
 		h.threads = 1
 	} else if n, ok := low.threads.?; ok {
@@ -292,10 +344,7 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	h.encoding = low.encoding
 	h.encoding_value = low.encoding_value
 	h.engine = low.engine
-	if low.search_zip {
-		h.decomp = new(Decompression_Matcher)
-		h.decomp^ = decompression_matcher_new()
-	}
+	h.search_zip = low.search_zip
 	h.max_count = low.max_count
 	h.multiline = low.multiline
 	h.no_ignore_dot = low.no_ignore_dot
@@ -326,49 +375,6 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	h.no_unicode = low.no_unicode
 	h.multiline_dotall = low.multiline_dotall
 
-	// file types: the defaults, then each --type-add/--type-clear/-t/-T in order
-	tb: Types_Builder
-	types_builder_add_defaults(&tb)
-	for c in low.type_changes {
-		switch c.kind {
-		case .Clear: types_builder_clear(&tb, c.value)
-		case .Add:
-			if e, bad := types_builder_add_def(&tb, c.value).?; bad { return h, e }
-		case .Select: types_builder_select(&tb, c.value, false)
-		case .Negate: types_builder_select(&tb, c.value, true)
-		}
-	}
-	types, terr := types_builder_build(&tb)
-	if e, bad := terr.?; bad { return h, e }
-	h.types = types
-
-	// --glob and --iglob: gitignore lines rooted at the current directory, the verdicts
-	// inverted (Override); --glob-case-insensitive for all, --iglob always
-	if len(low.globs) > 0 || len(low.iglobs) > 0 {
-		cwd, _ := os.get_working_directory(context.allocator)
-		g := gitignore_new(cwd)
-		g.case_insensitive = low.glob_case_insensitive
-		for glob in low.globs {
-			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
-		}
-		g.case_insensitive = true
-		for glob in low.iglobs {
-			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
-		}
-		h.overrides = g
-	}
-	// preprocessor_globs: the same Override builder, its own globs
-	h.pre = low.pre
-	h.regex_size_limit = 100 * (1 << 20)
-	if n, has := low.regex_size_limit.?; has { h.regex_size_limit = int(min(n, u64(max(int)))) }
-	if len(low.pre_glob) > 0 {
-		cwd, _ := os.get_working_directory(context.allocator)
-		g := gitignore_new(cwd)
-		for glob in low.pre_glob {
-			if e, bad := gitignore_add_line(g, glob).?; bad { return h, e }
-		}
-		h.pre_globs = g
-	}
 	return h, ""
 }
 

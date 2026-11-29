@@ -60,7 +60,6 @@ debug_escaped :: proc(c: rune) -> bool {
 
 // char::escape_debug_ext: \0 \t \r \n \\, the quotes asked for, \u{..} for ASCII controls and
 // what debug_escaped says, the character itself otherwise
-@(private = "file")
 write_escape_debug :: proc(b: ^strings.Builder, c: rune, single_quote, double_quote: bool) {
 	switch c {
 	case 0: strings.write_string(b, `\0`)
@@ -74,7 +73,18 @@ write_escape_debug :: proc(b: ^strings.Builder, c: rune, single_quote, double_qu
 		if double_quote { strings.write_string(b, `\"`) } else { strings.write_byte(b, '"') }
 	case:
 		if c < 0x20 || c == 0x7f || (c >= 0x80 && debug_escaped(c)) {
-			fmt.sbprintf(b, "\\u{%x}", u32(c))
+			// written by hand: fmt reads a brace after % as an option
+			HEX := "0123456789abcdef"
+			digits: [8]u8
+			n := 0
+			for v := u32(c); ; v >>= 4 {
+				digits[n] = HEX[v & 0xf]
+				n += 1
+				if v < 16 { break }
+			}
+			strings.write_string(b, `\u{`)
+			for k := n - 1; k >= 0; k -= 1 { strings.write_byte(b, digits[k]) }
+			strings.write_byte(b, '}')
 		} else {
 			strings.write_rune(b, c)
 		}

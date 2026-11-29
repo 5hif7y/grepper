@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Matías Alemán (5hif7y). SPDX-License-Identifier: MIT
 package grepper
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 
@@ -125,18 +126,23 @@ worker_new :: proc(h: ^Hi_Args, m: ^Matcher) -> (w: Worker) {
 
 // Searcher::search_reader: every read through the decoder; multi line mode reads it all
 // (fill_multi_line_buffer_from_file and _from_reader both read through it)
-search_reader :: proc(w: ^Worker, src: Byte_Source, sink: ^Sink) -> os.Error {
+// (generic: false for a file read whole in multi line mode, which search_file_maybe_path
+// does itself, with its own log lines)
+search_reader :: proc(w: ^Worker, src: Byte_Source, sink: ^Sink, generic := true) -> os.Error {
 	dec: Decode_Reader
 	decode_reader_init(&dec, src, w.searcher.encoding, w.searcher.bom_sniffing, w.decode_buf)
 	if multi_line_with_matcher(&w.searcher, &w.m) {
+		if generic { log_trace("grep_searcher::searcher", "generic reader: reading everything to heap for multiline") }
 		data := decode_read_all(&dec) or_return
 		defer delete(data)
+		if generic { log_trace("grep_searcher::searcher", "generic reader: searching via multiline strategy") }
 		multi_line_search(&w.searcher, &w.m, data[:], sink)
 		return nil
 	}
 	lb := Line_Buffer{handle = src.file, dec = &dec, binary = w.searcher.binary, lineterm = w.searcher.line_term}
 	lb.buf = w.read_buf
 	resize(&lb.buf, DEFAULT_BUFFER_CAPACITY)
+	log_trace("grep_searcher::searcher", "generic reader: searching via roll buffer strategy")
 	err := read_by_line(&w.searcher, &w.m, &lb, sink)
 	w.read_buf = lb.buf
 	return err
@@ -145,6 +151,12 @@ search_reader :: proc(w: ^Worker, src: Byte_Source, sink: ^Sink) -> os.Error {
 // the search of one haystack; has_match decides the exit code
 worker_search :: proc(w: ^Worker, hay: Haystack) -> (has_match: bool, err: Maybe(string)) {
 	w.searcher.binary = w.h.binary_explicit if hay.explicit else w.h.binary_implicit
+	if log_trace_on() {
+		names := [Binary_Detection_Kind]string{.None = "None", .Quit = "Quit", .Convert = "Convert"}
+		bin := "BinaryDetection(None)"
+		if w.searcher.binary.kind != .None { bin = fmt.tprintf("BinaryDetection(%s(%d))", names[w.searcher.binary.kind], w.searcher.binary.byte) }
+		log_trace("grepper::search", strings.concatenate({hay.path, ": binary detection: ", bin}, context.temp_allocator))
+	}
 	std_sink: Standard_Sink
 	sum_sink: Summary_Sink
 	json_sink: JSON_Sink
@@ -203,23 +215,39 @@ search_file :: proc(w: ^Worker, path: string, sink: ^Sink) -> Maybe(string) {
 	f, e := hay_open(path)
 	if e != nil { return os_error_message(e) }
 	defer hay_close(f)
+	T :: "grep_searcher::searcher"
 	if w.searcher.mmap {
 		if mp, ok := map_file(f); ok {
 			defer unmap_file(&mp)
+			if log_trace_on() { log_trace(T, strings.concatenate({"Some(", debug_path(path), "): searching via memory map"}, context.temp_allocator)) }
 			if slice_needs_transcoding(w.searcher.encoding, w.searcher.bom_sniffing, mp.data) {
 				// search_slice hands the slice to search_reader
+				log_trace(T, "slice reader: needs transcoding, using generic reader")
 				if re := search_reader(w, Byte_Source{data = mp.data, is_slice = true}, sink); re != nil {
 					return os_error_message(re)
 				}
 			} else if multi_line_with_matcher(&w.searcher, &w.m) {
+				log_trace(T, "slice reader: searching via multiline strategy")
 				multi_line_search(&w.searcher, &w.m, mp.data, sink)
 			} else {
+				log_trace(T, "slice reader: searching via slice-by-line strategy")
 				slice_by_line(&w.searcher, &w.m, mp.data, sink)
 			}
 			return nil
 		}
 	}
-	if re := search_reader(w, Byte_Source{file = f}, sink); re != nil {
+	multi := multi_line_with_matcher(&w.searcher, &w.m)
+	if log_trace_on() {
+		p := debug_path(path)
+		if multi {
+			// (the typo is ripgrep's)
+			log_trace(T, strings.concatenate({"Some(", p, "): reading entire file on to heap for mulitline"}, context.temp_allocator))
+			log_trace(T, strings.concatenate({"Some(", p, "): searching via multiline strategy"}, context.temp_allocator))
+		} else {
+			log_trace(T, strings.concatenate({"Some(", p, "): searching using generic reader"}, context.temp_allocator))
+		}
+	}
+	if re := search_reader(w, Byte_Source{file = f}, sink, !multi); re != nil {
 		return os_error_message(re)
 	}
 	return nil
@@ -229,7 +257,8 @@ search_file :: proc(w: ^Worker, path: string, sink: ^Sink) -> Maybe(string) {
 // Override, so a file no positive glob matches is not preprocessed)
 should_preprocess :: proc(h: ^Hi_Args, path: string) -> bool {
 	if h.pre_globs == nil { return true }
-	return override_matched(h.pre_globs, path, false) != .Ignore
+	v, _ := override_matched(h.pre_globs, path, false)
+	return v != .Ignore
 }
 
 // search_preprocessor: the preprocessor run with the path as its argument and the file as its

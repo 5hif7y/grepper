@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Matías Alemán (5hif7y). SPDX-License-Identifier: MIT
 package grepper
 
+import "core:strings"
+
 // grep-regex's inner literals (crates/regex/src/literal.rs, ripgrep 14.1.1): literals that
 // every match contains somewhere, not only at its start. When the regex has no fast
 // prefilter of its own, the line searcher looks for these first and runs the regex only on
@@ -33,17 +35,38 @@ tseq_empty_literal :: proc() -> TSeq { return tseq(seq_singleton(lit_exact(nil))
 // accelerated (unless it has a Unicode word boundary, which keeps the lazy DFA from it), or
 // is an alternation of literals the regex engine handles itself
 inner_literals :: proc(h: ^Hir, accelerated: bool) -> Seq {
-	if accelerated && !look_set_contains_word_unicode(h.props.look_set) { return seq_infinite() }
-	if h.props.alternation_literal { return seq_infinite() }
+	if accelerated && !look_set_contains_word_unicode(h.props.look_set) {
+		log_trace("grep_regex::literal", "skipping inner literal extraction, existing regex is believed to already be accelerated")
+		return seq_infinite()
+	}
+	if h.props.alternation_literal {
+		log_trace("grep_regex::literal", "skipping inner literal extraction, found alternation of literals, deferring to regex engine")
+		return seq_infinite()
+	}
 	return inner_extract_untagged(h)
 }
 
 // Extractor::extract_untagged: the literals, optimized, or none when they look slow
 inner_extract_untagged :: proc(h: ^Hir) -> Seq {
 	s := inner_extract(h)
+	if log_trace_on() { log_trace("grep_regex::literal", strings.concatenate({"extracted inner literals: ", debug_seq(s.seq)}, context.temp_allocator)) }
 	seq_optimize_for_prefix_by_preference(&s.seq)
-	if !tseq_is_good(s) { seq_make_infinite(&s.seq) }
+	if log_trace_on() { log_trace("grep_regex::literal", strings.concatenate({"extracted inner literals after optimization: ", debug_seq(s.seq)}, context.temp_allocator)) }
+	if !tseq_is_good(s) {
+		log_trace("grep_regex::literal", "throwing away inner literals because they might be slow")
+		seq_make_infinite(&s.seq)
+	}
 	return s.seq
+}
+
+// Seq's Debug: Seq[E("a"), I("b")], or Seq[∞] for an infinite sequence
+debug_seq :: proc(s: Seq) -> string {
+	if !s.finite { return "Seq[∞]" }
+	items := make([]string, len(s.lits), context.temp_allocator)
+	for l, i in s.lits {
+		items[i] = strings.concatenate({"E(" if l.exact else "I(", debug_bytes(l.bytes[:]), ")"}, context.temp_allocator)
+	}
+	return strings.concatenate({"Seq", debug_list(items)}, context.temp_allocator)
 }
 
 @(private="file")

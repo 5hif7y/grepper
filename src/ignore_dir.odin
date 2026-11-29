@@ -66,6 +66,7 @@ load_global_gitignore :: proc(sh: ^Ignore_Shared) {
 	g := gitignore_new(cwd, sh.opts.ignore_case_insensitive)
 	_, errs := gitignore_add_file(g, path)
 	for e in errs { if sh.messages != nil { sh.messages(strings.concatenate({path, ": ", e})) } }
+	gitignore_log_built(g)
 	sh.global = g
 }
 
@@ -83,6 +84,7 @@ create_gitignore :: proc(sh: ^Ignore_Shared, dir, dir_for_file: string, names: [
 			if sh.messages != nil { sh.messages(strings.concatenate({path, ": ", e})) }
 		}
 	}
+	gitignore_log_built(g)
 	return g
 }
 
@@ -185,7 +187,13 @@ ignore_add_parents :: proc(root: ^Ignore_Node, path: string, cache: ^map[string]
 			chain[a] = prebuilt
 			continue
 		}
+		// rg reads the parents' files under the canonical root (Path::canonicalize: \\?\ on
+		// Windows), which is how --debug shows them; grepper's matching keeps its own form
+		when ODIN_OS == .Windows {
+			ignore_log_prefix = `\\?\UNC` if strings.has_prefix(a, `\\`) else `\\?\`
+		}
 		n := ignore_add_child(ig, a, nil)
+		ignore_log_prefix = ""
 		n.is_absolute_parent = true
 		n.absolute_base = abs
 		n.has_git = o.require_git && o.git_ignore && os.exists(path_join(a, ".git"))
@@ -223,48 +231,79 @@ has_any_ignore_rules :: proc(n: ^Ignore_Node) -> bool {
 	return o.ignore || o.git_global || o.git_ignore || o.git_exclude || len(o.custom_names) > 0 || len(n.sh.explicit) > 0
 }
 
+// what decided an entry: the verdict and, for --debug's Match, where it came from (an
+// override's glob or none for UnmatchedIgnore, an ignore file's glob, a type's glob index or
+// -1 for UnmatchedIgnore, or the hidden rule)
+Ignore_Src :: enum { None, Override, Gitignore, Types, Hidden }
+
+Ignore_Match :: struct {
+	verdict:   Verdict,
+	src:       Ignore_Src,
+	glob:      ^Gitignore_Glob,
+	type_glob: int,
+}
+
 // matched_dir_entry
-ignore_matched_entry :: proc(n: ^Ignore_Node, path: string, is_dir, hidden: bool) -> Verdict {
+ignore_matched_entry :: proc(n: ^Ignore_Node, path: string, is_dir, hidden: bool) -> Ignore_Match {
 	m := ignore_matched(n, path, is_dir)
-	if m == .None && n.sh.opts.hidden && hidden { return .Ignore }
+	if m.verdict == .None && n.sh.opts.hidden && hidden { return {verdict = .Ignore, src = .Hidden} }
 	return m
 }
 
-ignore_matched :: proc(n: ^Ignore_Node, path_in: string, is_dir: bool) -> Verdict {
+ignore_matched :: proc(n: ^Ignore_Node, path_in: string, is_dir: bool) -> Ignore_Match {
 	path := strip_dot_slash(path_in)
 	sh := n.sh
 	if !gitignore_is_empty(sh.overrides) {
-		if v := override_matched(sh.overrides, path, is_dir); v != .None { return v }
+		if v, g := override_matched(sh.overrides, path, is_dir); v != .None { return {verdict = v, src = .Override, glob = g} }
 	}
-	whitelisted := Verdict.None
+	whitelisted: Ignore_Match
 	if has_any_ignore_rules(n) {
-		v := ignore_matched_ignore(n, path, is_dir)
-		if v == .Ignore { return v }
-		if v == .Whitelist { whitelisted = v }
+		v, g := ignore_matched_ignore(n, path, is_dir)
+		if v == .Ignore { return {verdict = v, src = .Gitignore, glob = g} }
+		if v == .Whitelist { whitelisted = {verdict = v, src = .Gitignore, glob = g} }
 	}
 	if sh.types != nil && !sh.types.empty {
-		v := types_matched(sh.types, path, is_dir)
-		if v == .Ignore { return v }
-		if v == .Whitelist { whitelisted = v }
+		v, i := types_matched(sh.types, path, is_dir)
+		if v == .Ignore { return {verdict = v, src = .Types, type_glob = i} }
+		if v == .Whitelist { whitelisted = {verdict = v, src = .Types, type_glob = i} }
 	}
 	return whitelisted
 }
 
+// Match<IgnoreMatch>'s Debug: Ignore(IgnoreMatch(...)) or Whitelist(IgnoreMatch(...))
+ignore_match_debug :: proc(n: ^Ignore_Node, m: Ignore_Match) -> string {
+	inner: string
+	switch m.src {
+	case .None: return "None"
+	case .Hidden: inner = "Hidden"
+	case .Gitignore: inner = strings.concatenate({"Gitignore(", gitignore_glob_debug(m.glob), ")"}, context.temp_allocator)
+	case .Override:
+		g := "UnmatchedIgnore" if m.glob == nil else strings.concatenate({"Matched(", gitignore_glob_debug(m.glob), ")"}, context.temp_allocator)
+		inner = strings.concatenate({"Override(Glob(", g, "))"}, context.temp_allocator)
+	case .Types:
+		g := "UnmatchedIgnore"
+		if m.type_glob >= 0 { g = strings.concatenate({"Matched { def: ", types_def_debug(n.sh.types, m.type_glob), " }"}, context.temp_allocator) }
+		inner = strings.concatenate({"Types(Glob(", g, "))"}, context.temp_allocator)
+	}
+	return strings.concatenate({"Ignore" if m.verdict == .Ignore else "Whitelist", "(IgnoreMatch(", inner, "))"}, context.temp_allocator)
+}
+
 // Override::matched: the gitignore verdict inverted; with any positive glob, a file no glob
-// matches is ignored
-override_matched :: proc(g: ^Gitignore, path: string, is_dir: bool) -> Verdict {
-	v := gitignore_matched(g, path, is_dir)
+// matches is ignored (UnmatchedIgnore: no glob)
+override_matched :: proc(g: ^Gitignore, path: string, is_dir: bool) -> (Verdict, ^Gitignore_Glob) {
+	v, glob := gitignore_matched(g, path, is_dir)
 	switch v {
 	case .Ignore: v = .Whitelist
 	case .Whitelist: v = .Ignore
 	case .None:
 	}
-	if v == .None && g.num_ignores > 0 && !is_dir { return .Ignore }
-	return v
+	if v == .None && g.num_ignores > 0 && !is_dir { return .Ignore, nil }
+	return v, glob
 }
 
-ignore_matched_ignore :: proc(n: ^Ignore_Node, path: string, is_dir: bool) -> Verdict {
+ignore_matched_ignore :: proc(n: ^Ignore_Node, path: string, is_dir: bool) -> (Verdict, ^Gitignore_Glob) {
 	m_custom, m_ignore, m_gi, m_exclude, m_explicit := Verdict.None, Verdict.None, Verdict.None, Verdict.None, Verdict.None
+	g_custom, g_ignore, g_gi, g_exclude, g_explicit: ^Gitignore_Glob
 	o := n.sh.opts
 	any_git := !o.require_git
 	if !any_git {
@@ -273,16 +312,16 @@ ignore_matched_ignore :: proc(n: ^Ignore_Node, path: string, is_dir: bool) -> Ve
 		}
 	}
 	saw_git := false
-	look :: proc(g: ^Gitignore, m: ^Verdict, path: string, is_dir: bool) {
-		if m^ == .None && g != nil { m^ = gitignore_matched(g, path, is_dir) }
+	look :: proc(g: ^Gitignore, m: ^Verdict, mg: ^^Gitignore_Glob, path: string, is_dir: bool) {
+		if m^ == .None && g != nil { m^, mg^ = gitignore_matched(g, path, is_dir) }
 	}
 	p := n
 	for ; p != nil && !p.is_absolute_parent; p = p.parent {
-		look(p.custom, &m_custom, path, is_dir)
-		look(p.ignore, &m_ignore, path, is_dir)
+		look(p.custom, &m_custom, &g_custom, path, is_dir)
+		look(p.ignore, &m_ignore, &g_ignore, path, is_dir)
 		if any_git && !saw_git {
-			look(p.gitignore, &m_gi, path, is_dir)
-			look(p.exclude, &m_exclude, path, is_dir)
+			look(p.gitignore, &m_gi, &g_gi, path, is_dir)
+			look(p.exclude, &m_exclude, &g_exclude, path, is_dir)
 		}
 		saw_git = saw_git || p.has_git
 	}
@@ -302,23 +341,26 @@ ignore_matched_ignore :: proc(n: ^Ignore_Node, path: string, is_dir: bool) -> Ve
 		}
 		abs := path_join(n.absolute_base, rel)
 		for ; p != nil; p = p.parent {
-			look(p.custom, &m_custom, abs, is_dir)
-			look(p.ignore, &m_ignore, abs, is_dir)
+			look(p.custom, &m_custom, &g_custom, abs, is_dir)
+			look(p.ignore, &m_ignore, &g_ignore, abs, is_dir)
 			if any_git && !saw_git {
-				look(p.gitignore, &m_gi, abs, is_dir)
-				look(p.exclude, &m_exclude, abs, is_dir)
+				look(p.gitignore, &m_gi, &g_gi, abs, is_dir)
+				look(p.exclude, &m_exclude, &g_exclude, abs, is_dir)
 			}
 			saw_git = saw_git || p.has_git
 		}
 	}
 	#reverse for g in n.sh.explicit {
 		if m_explicit != .None { break }
-		m_explicit = gitignore_matched(g, path, is_dir)
+		m_explicit, g_explicit = gitignore_matched(g, path, is_dir)
 	}
 	m_global := Verdict.None
-	if any_git && n.sh.global != nil { m_global = gitignore_matched(n.sh.global, path, is_dir) }
-	for v in ([]Verdict{m_custom, m_ignore, m_gi, m_exclude, m_global, m_explicit}) {
-		if v != .None { return v }
+	g_global: ^Gitignore_Glob
+	if any_git && n.sh.global != nil { m_global, g_global = gitignore_matched(n.sh.global, path, is_dir) }
+	vs := [6]Verdict{m_custom, m_ignore, m_gi, m_exclude, m_global, m_explicit}
+	gs := [6]^Gitignore_Glob{g_custom, g_ignore, g_gi, g_exclude, g_global, g_explicit}
+	for v, i in vs {
+		if v != .None { return v, gs[i] }
 	}
-	return .None
+	return .None, nil
 }

@@ -189,6 +189,9 @@ Core :: struct {
 core_new :: proc(s: ^Searcher, m: ^Matcher, sink: ^Sink, binary: bool) -> (c: Core) {
 	c.s, c.m, c.sink, c.binary = s, m, sink, binary
 	if s.line_number { c.line_number = 1 }
+	if log_trace_on() && !multi_line_with_matcher(s, m) {
+		log_trace("grep_searcher::searcher::core", "searcher core: will use fast line searcher" if core_is_line_by_line_fast(&c) else "searcher core: will use slow line searcher")
+	}
 	return
 }
 

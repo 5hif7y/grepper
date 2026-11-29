@@ -59,3 +59,11 @@ list_dir :: proc(dir: string, allocator := context.allocator) -> (out: [dynamic]
 	}
 	return out, true
 }
+
+// haystack.rs's filter message: on Windows std's Debug of FileType and Metadata has other
+// fields (attributes, reparse tags, intervals), which this machine cannot check against rg (a
+// file symlink needs a privilege it lacks), so the line is left out (docs/PARITY.md)
+haystack_filter_debug :: proc(path: string) -> string { return "" }
+
+// DirEntry::metadata of a symlink not followed: the size FindNextFileW gave for the link
+link_size :: proc(path: string, e: Dir_Entry) -> (u64, bool) { return e.size, true }

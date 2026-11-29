@@ -61,14 +61,55 @@ CASES = [
     ("invert", T + ["-v", "-c", "alpha", "plain.txt"]),
     ("passthru", T + ["--passthru", "alpha", "plain.txt"]),
     ("crlf", T + ["--crlf", "-c", "alpha$", "crlf.txt"]),
+    ("type negated", D + ["-T", "txt", "-l", "alpha", "tree"]),
+    ("ignore file", D + ["--ignore-file", "extra.ignore", "-l", "alpha", "tree"]),
+    ("no ignore at all", D + ["-uuu", "-l", "alpha", "tree"]),
+    ("no vcs ignore", D + ["--no-ignore-vcs", "-l", "alpha", "tree"]),
+    ("iglob", D + ["--iglob", "*.TXT", "-l", "alpha", "tree"]),
+    # the same glob twice: globset counts distinct literals, basenames and extensions
+    ("duplicate globs", D + ["-g", "/a.txt", "-g", "/a.txt", "-g", "b.txt", "-g", "b.txt", "-g", "*.md", "-g", "*.md", "-l", "alpha", "tree"]),
 ]
+
+# Unix: a symlink to a file, a dangling one and a FIFO, which the haystack filter logs with
+# std's Debug of their metadata (written here, under tests/fixtures/linkdir)
+if os.name != "nt":
+    CASES += [
+        ("links not followed", D + ["-c", "alpha", "linkdir"]),
+        ("links followed", D + ["-L", "-c", "alpha", "linkdir"]),
+    ]
+
+
+def write_links():
+    if os.name == "nt":
+        return
+    d = os.path.join(FIX, "linkdir")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    with open(os.path.join(d, "a.txt"), "w") as f:
+        f.write("alpha\n")
+    os.symlink("a.txt", os.path.join(d, "link.txt"))
+    os.symlink("nowhere", os.path.join(d, "dangling"))
+    os.mkfifo(os.path.join(d, "fifo"))
+
+# Spacing marks that later Unicode versions made grapheme extenders, which Rust's Debug then
+# escapes: the official rg 14.1.1 release (and grepper, src/debug_escape_table.odin, read from
+# it) shows them as they are, an rg 14.1.1 built locally with a newer Rust (the Linux reference
+# here, Rust 1.100) as \u{...}. Each is read back as the character before comparing.
+UNICODE_DRIFT = [0xCC8, 0xCCA, 0x1715, 0x1734, 0x1BF3, 0xA953, 0xA9C0, 0x1134D, 0x16FF0, 0x16FF1, 0x1D16D]
+
+
+def undrift(text):
+    for c in UNICODE_DRIFT:
+        text = text.replace("\\u{%x}" % c, chr(c))
+    return text
+
 
 HEADER = re.compile(r"^(rg|grepper): (ERROR|WARN|INFO|DEBUG|TRACE)\|([^|]*)\|[^|]*?:\d+: ", re.S)
 
 
 def records(stderr):
     out = []
-    for line in stderr.decode("utf-8", "replace").replace("\r\n", "\n").rstrip("\n").split("\n"):
+    for line in undrift(stderr.decode("utf-8", "replace")).replace("\r\n", "\n").rstrip("\n").split("\n"):
         m = HEADER.match(line)
         if m:
             target = re.sub(r"^grepper(::|$)", r"rg\1", m.group(3))
@@ -98,6 +139,7 @@ def main():
     a = ap.parse_args()
     if not os.path.isdir(os.path.join(FIX, "tree")):
         sys.exit("run tests/compare.py first: it writes tests/fixtures")
+    write_links()
     bad = n = prefix = 0
     for case in CASES:
         name, args = case[0], case[1]

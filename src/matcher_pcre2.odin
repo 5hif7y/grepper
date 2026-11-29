@@ -38,6 +38,7 @@ build_matcher_pcre2 :: proc(h: ^Hi_Args) -> (m: Matcher, err: Maybe(string)) {
 	case .Word: pattern = strings.concatenate({`(?<!\w)(?:`, pattern, `)(?!\w)`})
 	case .None:
 	}
+	if log_trace_on() { log_trace("grep_pcre2::matcher", strings.concatenate({"final regex: ", debug_str(pattern)}, context.temp_allocator)) }
 	if !h.no_unicode { options |= pcre2.PCRE2_UTF | pcre2.PCRE2_UCP | pcre2.PCRE2_MATCH_INVALID_UTF }
 	if h.multiline && h.multiline_dotall { options |= pcre2.PCRE2_DOTALL }
 	ctx := pcre2.default_compile_context()

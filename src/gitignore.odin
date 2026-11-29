@@ -12,7 +12,9 @@ Verdict :: enum { None, Ignore, Whitelist }
 
 Gitignore_Glob :: struct {
 	m:            Glob_Matcher,
+	from:         Maybe(string),   // the ignore file it was read from (shown as ripgrep's)
 	original:     string,
+	actual:       string,          // the glob compiled (**/ and /* added)
 	is_whitelist: bool,
 	is_only_dir:  bool,
 }
@@ -74,12 +76,12 @@ trim_trailing_unescaped_spaces :: proc(line: string) -> string {
 	return line[:last_space] if last_space >= 0 else line
 }
 
-gitignore_add_line :: proc(g: ^Gitignore, line_in: string) -> (err: Maybe(string)) {
+gitignore_add_line :: proc(g: ^Gitignore, line_in: string, from: Maybe(string) = nil) -> (err: Maybe(string)) {
 	line := line_in
 	if strings.has_prefix(line, "#") { return nil }
 	line = trim_trailing_unescaped_spaces(line)
 	if len(line) == 0 { return nil }
-	glob := Gitignore_Glob{original = line}
+	glob := Gitignore_Glob{original = line, from = from}
 	is_absolute := false
 	if strings.has_prefix(line, "\\!") || strings.has_prefix(line, "\\#") {
 		line = line[1:]
@@ -120,6 +122,7 @@ gitignore_add_line :: proc(g: ^Gitignore, line_in: string) -> (err: Maybe(string
 		return strings.concatenate({"error parsing glob '", glob.original, "': ", glob_error_string(gerr, lo, hi)})
 	}
 	glob.m = m
+	glob.actual = actual
 	append(&g.globs, glob)
 	if glob.is_whitelist { g.num_whitelists += 1 } else { g.num_ignores += 1 }
 	return nil
@@ -130,6 +133,16 @@ gitignore_add_line :: proc(g: ^Gitignore, line_in: string) -> (err: Maybe(string
 gitignore_add_file :: proc(g: ^Gitignore, path: string) -> (read: bool, errs: [dynamic]string) {
 	data, e := os.read_entire_file(path, context.allocator)
 	if e != nil { return false, nil }
+	shown := path
+	if log_debug_on() {
+		if ignore_log_prefix != "" {
+			// \\server\share becomes \\?\UNC\server\share: one leading backslash dropped
+			shown = strings.concatenate({ignore_log_prefix, path[1:] if strings.has_prefix(path, `\\`) else path}, context.temp_allocator)
+			// PathBuf::push onto a verbatim path turns / into \ (the joined info/exclude)
+			shown, _ = strings.replace_all(shown, "/", `\`, context.temp_allocator)
+		}
+		log_debug("ignore::gitignore", strings.concatenate({"opened gitignore file: ", shown}, context.temp_allocator))
+	}
 	rest := string(data)
 	lineno := 0
 	for len(rest) > 0 {
@@ -146,7 +159,7 @@ gitignore_add_file :: proc(g: ^Gitignore, path: string) -> (read: bool, errs: [d
 		if lineno == 1 {
 			for strings.has_prefix(line, "\xef\xbb\xbf") { line = line[3:] }
 		}
-		if msg, bad := gitignore_add_line(g, line).?; bad {
+		if msg, bad := gitignore_add_line(g, line, strings.clone(shown) if log_debug_on() else nil).?; bad {
 			append(&errs, msg)
 		}
 	}
@@ -293,8 +306,8 @@ candidate_bytes :: proc(p: string) -> []u8 {
 	}
 }
 
-gitignore_matched :: proc(g: ^Gitignore, path: string, is_dir: bool) -> Verdict {
-	if gitignore_is_empty(g) { return .None }
+gitignore_matched :: proc(g: ^Gitignore, path: string, is_dir: bool) -> (Verdict, ^Gitignore_Glob) {
+	if gitignore_is_empty(g) { return .None, nil }
 	// the root itself strips to nothing; it is matched whole, so that an unanchored `dir/`
 	// can match it (fix over 14.1.1, ripgrep 16.0.0's #3581: -g '!dir/' run from inside dir
 	// on a path above it kept dir)
@@ -303,16 +316,24 @@ gitignore_matched :: proc(g: ^Gitignore, path: string, is_dir: bool) -> Verdict 
 	return gitignore_matched_stripped(g, stripped, is_dir)
 }
 
-gitignore_matched_stripped :: proc(g: ^Gitignore, path: string, is_dir: bool) -> Verdict {
-	if gitignore_is_empty(g) { return .None }
+gitignore_matched_stripped :: proc(g: ^Gitignore, path: string, is_dir: bool) -> (Verdict, ^Gitignore_Glob) {
+	if gitignore_is_empty(g) { return .None, nil }
 	cand := candidate_bytes(path)
 	#reverse for &glob in g.globs {
 		if glob.is_only_dir && !is_dir { continue }
 		if glob_is_match(&glob.m, cand) {
-			return .Whitelist if glob.is_whitelist else .Ignore
+			return .Whitelist if glob.is_whitelist else .Ignore, &glob
 		}
 	}
-	return .None
+	return .None, nil
+}
+
+// gitignore::Glob's Debug: Glob { from, original, actual, is_whitelist, is_only_dir }
+gitignore_glob_debug :: proc(g: ^Gitignore_Glob) -> string {
+	from := "None"
+	if f, ok := g.from.?; ok { from = strings.concatenate({"Some(", debug_path(f), ")"}, context.temp_allocator) }
+	return strings.concatenate({"Glob { from: ", from, ", original: ", debug_str(g.original), ", actual: ", debug_str(g.actual),
+		", is_whitelist: ", "true" if g.is_whitelist else "false", ", is_only_dir: ", "true" if g.is_only_dir else "false", " }"}, context.temp_allocator)
 }
 
 // gitconfig's core.excludesFile: ~/.gitconfig, then $XDG_CONFIG_HOME/git/config (or
@@ -381,3 +402,15 @@ home_dir :: proc() -> string {
 		return os.get_env("HOME", context.allocator)
 	}
 }
+
+// GitignoreBuilder::build's glob set, as globset logs it
+gitignore_log_built :: proc(g: ^Gitignore) {
+	if !log_debug_on() || g == nil { return }
+	ms := make([]^Glob_Matcher, len(g.globs), context.temp_allocator)
+	for &gl, i in g.globs { ms[i] = &gl.m }
+	globset_log(ms)
+}
+
+// the form --debug shows a parent directory's ignore files in (set by ignore_add_parents)
+@(thread_local)
+ignore_log_prefix: string

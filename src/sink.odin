@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Matías Alemán (5hif7y). SPDX-License-Identifier: MIT
 package grepper
 
+import "core:fmt"
+
 // grep-searcher's Sink: what the searcher reports, and the printer that receives it (the
 // standard printer, or the summary one for -c, --count-matches, -l, --files-without-match
 // and -q). A tagged union in place of ripgrep's trait.
@@ -55,11 +57,18 @@ sink_context_break :: proc(sink: ^Sink, s: ^Searcher) -> bool {
 }
 
 sink_binary_data :: proc(sink: ^Sink, s: ^Searcher, offset: int) -> bool {
+	// each printer's binary_data: a debug line when the search quits at binary data
+	quit := log_debug_on() && s.binary.kind == .Quit
 	switch k in sink^ {
 	case ^Standard_Sink:
+		if quit && k.path != nil { log_debug("grep_printer::standard", fmt.tprintf("ignoring %s: found binary data at offset %d", k.hyper.src, offset)) }
 		k.binary_byte_offset = offset
 		return true
-	case ^Summary_Sink, ^JSON_Sink:
+	case ^Summary_Sink:
+		if quit && k.path != nil { log_debug("grep_printer::summary", fmt.tprintf("ignoring %s: found binary data at offset %d", k.hyper.src, offset)) }
+		return true
+	case ^JSON_Sink:
+		if quit && k.path != "" { log_debug("grep_printer::json", fmt.tprintf("ignoring %s: found binary data at offset %d", k.path, offset)) }
 		return true
 	}
 	return false

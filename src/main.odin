@@ -119,11 +119,24 @@ run :: proc(args: []string) -> int {
 	switch h.mode.kind {
 	case .Search:
 		if !matches_possible(&h) { break }
+		// main.rs's search builds the walk (--ignore-file, the global gitignore) before the
+		// matcher; search_parallel after it and the search worker
+		cfg: ^Ignore_Shared
+		if h.threads == 1 { cfg = walk_config(&h) }
 		m, merr := matcher_for_engine(&h)
 		if msg, bad := merr.?; bad {
 			eprint_error(msg)
 			return 2
 		}
+		// SearchWorkerBuilder: the decompression rules are built for every search (their
+		// lookups logged); grepper keeps them only with -z
+		if h.search_zip {
+			h.decomp = new(Decompression_Matcher)
+			h.decomp^ = decompression_matcher_new()
+		} else if log_debug_on() {
+			_ = decompression_matcher_new()
+		}
+		if cfg == nil { cfg = walk_config(&h) }
 		// search_worker's preprocessor: grep-cli's resolve_binary
 		if h.pre != "" {
 			bin, rerr := resolve_binary(h.pre)
@@ -133,7 +146,7 @@ run :: proc(args: []string) -> int {
 			}
 			h.pre_bin = bin
 		}
-		matched = run_walk(&h, &m, false)
+		matched = run_walk(&h, &m, false, cfg)
 	case .Files:
 		matched = run_walk(&h, nil, true)
 	case .Types:
@@ -173,6 +186,7 @@ matcher_for_engine :: proc(h: ^Hi_Args) -> (m: Matcher, err: Maybe(string)) {
 		rust_err: string
 		m, err = build_matcher(h)
 		if msg, bad := err.?; bad { rust_err = msg } else { return }
+		log_debug("grepper::flags::hiargs", strings.concatenate({"error building Rust regex in hybrid mode:\n", rust_err}, context.temp_allocator))
 		pm, perr := build_matcher_pcre2(h)
 		pcre_err, pbad := perr.?
 		if !pbad { return pm, nil }
@@ -207,6 +221,7 @@ build_matcher :: proc(h: ^Hi_Args) -> (m: Matcher, err: Maybe(string)) {
 		// (more than 64): 500 words took over 300 s on 524 MiB, where rg takes 1.4 s
 		alts: [dynamic]^Hir
 		for p in h.patterns { append(&alts, hir_literal(transmute([]u8)p)) }
+		log_debug("grep_regex::config", fmt.tprintf("assembling HIR from %d fixed string literals", len(alts)))
 		hir = hir_alternation(alts[:])
 	} else {
 		b: strings.Builder
@@ -262,9 +277,17 @@ build_matcher :: proc(h: ^Hi_Args) -> (m: Matcher, err: Maybe(string)) {
 		// grep-regex's Error::regex for a BuildError with a size limit
 		return m, fmt.tprintf("compiled regex exceeds size limit of %d", h.regex_size_limit)
 	}
+	if log_trace_on() {
+		log_trace("grep_regex::matcher", strings.concatenate({"final regex: ", debug_str(hir_to_string(hir))}, context.temp_allocator))
+	}
 	// ripgrep gives the matcher no line terminator in multi line mode, and so no fast line
 	// regex either
-	if h.multiline { m.line_term = false } else { matcher_add_fast_line(&m, hir) }
+	if h.multiline {
+		m.line_term = false
+		log_trace("grep_regex::literal", "skipping inner literal extraction, no line terminator is set")
+	} else {
+		matcher_add_fast_line(&m, hir)
+	}
 	return m, nil
 }
 

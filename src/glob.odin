@@ -275,6 +275,7 @@ Glob_Matcher :: struct {
 	strategy:  Glob_Strategy,
 	lit:       string,
 	component: bool,
+	debug:     string,   // the Glob's Debug, for --debug (only when logging)
 }
 
 // The NFA simulation's scratch, one per thread: a matcher is shared by every thread that
@@ -460,6 +461,7 @@ glob_compile :: proc(glob: string, opts: Glob_Options) -> (m: Glob_Matcher, err:
 		m.start = build_seq(&m, tokens[:], opts, match_state)
 	}
 	glob_choose_strategy(&m, tokens[:], opts)
+	if log_debug_on() { m.debug = glob_debug(glob, tokens[:], opts) }
 	return
 }
 

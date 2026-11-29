@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Matías Alemán (5hif7y). SPDX-License-Identifier: MIT
 package grepper
 
+import "core:strings"
 import nvol "nvol:odin"
 import pcre2 "pcre2"
 
@@ -191,11 +192,24 @@ matcher_add_fast_line :: proc(m: ^Matcher, h: ^Hir) {
 		for n, i in m.needles { needles[i] = transmute([]u8)n }
 		if p, ok := prefilter_new(needles); ok { accelerated = prefilter_is_fast(p) }
 	case .Pike:
-		accelerated = m.nfa.pre != nil && prefilter_is_fast(m.nfa.pre)
+		// Regex::is_accelerated, the chosen strategy's: Core's prefilter, ReverseSuffix's
+		// suffix prefilter, ReverseInner's inner one; ReverseAnchored always
+		switch m.strategy {
+		case .Core: accelerated = m.nfa.pre != nil && prefilter_is_fast(m.nfa.pre)
+		case .Reverse_Anchored: accelerated = true
+		case .Reverse_Suffix: accelerated = m.suffix_pre != nil && prefilter_is_fast(m.suffix_pre)
+		case .Reverse_Inner: accelerated = m.inner_pre != nil && prefilter_is_fast(m.inner_pre)
+		}
 	}
 	lits := inner_literals(h, accelerated)
 	ls, finite := seq_literals(lits)
 	if !finite || len(ls) == 0 { return }
+	if log_debug_on() {
+		// one_regex: the literals as one alternation, printed
+		alts := make([]^Hir, len(ls), context.temp_allocator)
+		for l, i in ls { alts[i] = hir_literal(l.bytes[:]) }
+		log_debug("grep_regex::literal", strings.concatenate({"extracted fast line regex: ", debug_str(hir_to_string(hir_alternation(alts)))}, context.temp_allocator))
+	}
 	needles := make([][]u8, len(ls))
 	for l, i in ls { needles[i] = l.bytes[:] }
 	if p, ok := prefilter_new(needles); ok { m.fast_line = p }

@@ -31,6 +31,7 @@ Types :: struct {
 	has_selected:  bool,
 	globs:         [dynamic]Glob_Matcher,
 	glob_negated:  [dynamic]bool,         // per glob: its selection's polarity
+	glob_def:      [dynamic]^File_Type_Def,  // per glob: its definition as added, for --debug
 	empty:         bool,
 }
 
@@ -131,6 +132,7 @@ types_builder_build :: proc(b: ^Types_Builder) -> (t: Types, err: Err) {
 			}
 			append(&t.globs, m)
 			append(&t.glob_negated, s.negated)
+			append(&t.glob_def, def)
 		}
 	}
 	return t, nil
@@ -153,19 +155,27 @@ path_file_name :: proc(p: string) -> (name: string, ok: bool) {
 	return name, true
 }
 
-types_matched :: proc(t: ^Types, path: string, is_dir: bool) -> Verdict {
-	if is_dir || len(t.globs) == 0 { return .None }
+types_matched :: proc(t: ^Types, path: string, is_dir: bool) -> (Verdict, int) {
+	if is_dir || len(t.globs) == 0 { return .None, -1 }
 	name, ok := path_file_name(path)
 	if !ok {
-		return .Ignore if t.has_selected else .None
+		return .Ignore if t.has_selected else .None, -1
 	}
 	cand := candidate_bytes(name)
 	#reverse for &g, i in t.globs {
 		if glob_is_match(&g, cand) {
-			return .Ignore if t.glob_negated[i] else .Whitelist
+			return .Ignore if t.glob_negated[i] else .Whitelist, i
 		}
 	}
-	return .Ignore if t.has_selected else .None
+	return .Ignore if t.has_selected else .None, -1
+}
+
+// FileTypeDef's Debug: FileTypeDef { name: "c", globs: ["*.c", ...] }, the globs as added
+types_def_debug :: proc(t: ^Types, glob: int) -> string {
+	d := t.glob_def[glob]
+	items := make([]string, len(d.globs), context.temp_allocator)
+	for g, i in d.globs { items[i] = debug_str(g) }
+	return strings.concatenate({"FileTypeDef { name: ", debug_str(d.name), ", globs: ", debug_list(items), " }"}, context.temp_allocator)
 }
 
 _ :: utf8

@@ -41,7 +41,7 @@ decompression_matcher_new :: proc() -> (m: Decompression_Matcher) {
 	@(static, rodata) UNCOMPRESS := [?]string{"uncompress", "-c", "--"}
 	// one lookup per program: the 12 rules name 7 (ripgrep looks each rule's up, with the
 	// same answer, since PATH does not change in between)
-	Resolved :: struct { prog, bin: string, ok: bool }
+	Resolved :: struct { prog, bin, err: string, ok: bool }
 	add :: proc(m: ^Decompression_Matcher, glob: string, magic: []u8, args: []string) {
 		@(static) cache: [8]Resolved
 		@(static) cached: int
@@ -51,11 +51,15 @@ decompression_matcher_new :: proc() -> (m: Decompression_Matcher) {
 		}
 		if r.prog == "" {
 			bin, err := resolve_binary(args[0])
-			r = Resolved{args[0], bin, err == ""}
+			r = Resolved{args[0], bin, err, err == ""}
 			cache[cached] = r
 			cached += 1
 		}
-		if !r.ok { return }
+		if !r.ok {
+			// DecompressionMatcherBuilder::add: the lookup's error, one per rule
+			if log_debug_on() { log_debug("grep_cli::decompress", r.err) }
+			return
+		}
 		bin := r.bin
 		append(&m.commands, Decompression_Command{ext = glob[1:], magic = magic, bin = bin, args = args[1:]})
 	}
@@ -77,6 +81,12 @@ decompression_matcher_new :: proc() -> (m: Decompression_Matcher) {
 	add(&m, "*.zst", MAGIC_ZSTD[:], ZSTD[:])
 	add(&m, "*.zstd", MAGIC_ZSTD[:], ZSTD[:])
 	add(&m, "*.Z", MAGIC_Z[:], UNCOMPRESS[:])
+	// the rules' glob set: every glob is *.ext, globset's extension strategy
+	if log_debug_on() && len(m.commands) > 0 {
+		exts := make(map[string]bool, allocator = context.temp_allocator)
+		for c in m.commands { exts[c.ext] = true }
+		log_debug("globset", fmt.tprintf("built glob set; 0 literals, 0 basenames, %d extensions, 0 prefixes, 0 suffixes, 0 required extensions, 0 regexes", len(exts)))
+	}
 	return
 }
 

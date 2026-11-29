@@ -92,6 +92,10 @@ CASES = [
     ("in, stdin twice", ["-l", "alpha", "--in", "-", "--in", "-"], {}, {}, b"a.txt\n"),
     ("in, stdin and -", ["-c", "alpha", "--in", "-", "-"], {}, {}, b"a.txt\n"),
     ("in, -f - and --in -", ["-l", "-f", "-", "--in", "-"], {}, {}, b"alpha\n"),
+    # 16.0.0's hyperlink aliases (cursor, zed) and its error, which lists them in display order
+    ("hyperlink cursor", ["--color", "always", "--hyperlink-format", "cursor", "-H", "-n", "--column", "alpha", "a.txt"], {}, {}),
+    ("hyperlink zed", ["--color", "always", "--hyperlink-format", "zed", "-H", "-n", "--column", "alpha", "a.txt"], {}, {}),
+    ("hyperlink error, unknown alias", ["--hyperlink-format", "nope", "alpha", "a.txt"], {}, {}),
     ("git config tilde inside", ["-l", "alpha"], {".git": None, "gconf": b"[core]\n\texcludesFile = EXCLDIR/A~1/excl\n", "A~1/excl": b"*.md\n"}, {"GIT_CONFIG_GLOBAL": "gconf", "HOME": "nohome"}),
 ]
 
@@ -127,6 +131,9 @@ def run(exe, args, extra, env_in, which, stdin=None):
         else:
             r = subprocess.run(cmd, cwd=base, capture_output=True, input=stdin, env=env, timeout=60)
         out = r.stdout
+        # each run has its own directory, which hyperlinks name
+        for d in {base, os.path.realpath(base)}:
+            out = out.replace(d.replace("\\", "/").encode(), b"BASE")
         if "--stats" in args:
             out = b"\n".join(l for l in out.split(b"\n") if b"seconds" not in l)
         lines = sorted(out.split(b"\n")) if "THREADS" in env_in else out.split(b"\n")

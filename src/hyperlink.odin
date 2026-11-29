@@ -33,8 +33,9 @@ Hyperlink_Config :: struct {
 
 hyperlink_config: Hyperlink_Config
 
-// hyperlink_aliases.rs, sorted by name
+// ripgrep 16.0.0's hyperlink/aliases.rs (14.1.1's with cursor and zed, F11), sorted by name
 HYPERLINK_ALIASES := [?][2]string{
+	{"cursor", "cursor://file{path}:{line}:{column}"},
 	{"default", "file://{path}" when ODIN_OS == .Windows else "file://{host}{path}"},
 	{"file", "file://{host}{path}"},
 	{"grep+", "grep+://{path}:{line}"},
@@ -45,6 +46,7 @@ HYPERLINK_ALIASES := [?][2]string{
 	{"vscode", "vscode://file{path}:{line}:{column}"},
 	{"vscode-insiders", "vscode-insiders://file{path}:{line}:{column}"},
 	{"vscodium", "vscodium://file{path}:{line}:{column}"},
+	{"zed", "zed://file{path}:{line}:{column}"},
 }
 
 // HyperlinkFormat::from_str: an alias, or a format whose {name} are variables ({{ and }} are
@@ -126,8 +128,12 @@ hyperlink_format_parse :: proc(s: string) -> (f: Hyperlink_Format, err: string) 
 	all_text := true
 	for p in f.parts { if p.kind != .Text { all_text = false } }
 	if all_text {
+		// in display priority, as 16.0.0 lists them: default and none first, then by name
 		names: [dynamic]string
-		for a in HYPERLINK_ALIASES { append(&names, a[0]) }
+		append(&names, "default", "none")
+		for a in HYPERLINK_ALIASES {
+			if a[0] != "default" && a[0] != "none" { append(&names, a[0]) }
+		}
 		return {}, strings.concatenate({"at least a {path} variable is required in a hyperlink format, or otherwise use a valid alias: ", strings.join(names[:], ", ")})
 	}
 	if !has(f, .Path) { return {}, "the {path} variable is required in a hyperlink format" }

@@ -71,9 +71,15 @@ F11 = re.compile(r"(?:-|\\-){2}(?:in0?|glob-not|glob\\-not|max-bytes|max\\-bytes
                  r"|-l (?:in0?|glob-not|max-bytes) |-s G |\\?-G\b|'G'|INPUTFILE|RIPGREP_THREADS"
                  r"|ENVIRONMENT VARIABLES")
 
+# the hyperlink aliases 16.0.0 added (cursor, zed), in --help's and the man page's list; the
+# completions keep 14.1.1's, which complete no alias
+ALIASES = re.compile(r"(?<![a-z])cursor\b.*(?<![a-z])zed\b", re.S)  # the man page writes \fBcursor\fP
+ALIAS_TEXTS = {"--help", "man"}
+
 # how each text takes rg 16.0.0's entries: "block", the differing hunks that name an F11 flag
-# whole; "man", the same in 14.1.1's entry separator; "lines", only their lines that name one (rg 16 also renamed fish's helper on the lines
-# around them); "zsh", explicit lines (rg 16 regrouped its zsh script)
+# whole; "man", the same in 14.1.1's entry separator; "lines", only their lines that name one
+# (rg 16 also renamed fish's helper on the lines around them); "zsh", explicit lines (rg 16
+# regrouped its zsh script). The key is the text's last argument.
 SPLICE = {"-h": "lines", "--help": "block", "man": "man", "complete-bash": "block",
           "complete-zsh": "zsh", "complete-fish": "lines", "complete-powershell": "lines"}
 
@@ -92,9 +98,11 @@ ZSH_F11 = [
 ]
 
 
-def splice(t14, t16, how):
+def splice(t14, t16, kind):
     """rg 14.1.1's text with rg 16.0.0's entries for the F11 flags; RIPGREP_THREADS is
-    GREP_THREADS in grepper (docs/PARITY.md F11)"""
+    GREP_THREADS in grepper (docs/PARITY.md F11). kind is a key of SPLICE."""
+    how = SPLICE[kind]
+    wanted = lambda s: F11.search(s) or (kind in ALIAS_TEXTS and ALIASES.search(s))
     if how == "zsh":
         # a template: \r\n from the official Windows release, \n from a Unix build
         nl14 = "\r\n" if "\r\n" in t14 else "\n"
@@ -108,7 +116,7 @@ def splice(t14, t16, how):
     a, b = t14.splitlines(True), t16.splitlines(True)
     out = []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        if tag == "equal" or not F11.search("".join(a[i1:i2] + b[j1:j2])):
+        if tag == "equal" or not wanted("".join(a[i1:i2] + b[j1:j2])):
             out += a[i1:i2]
         elif how == "block":
             out += b[j1:j2]
@@ -116,7 +124,7 @@ def splice(t14, t16, how):
             # rg 16.0.0 starts each flag's entry with .TP, 14.1.1 with .sp
             out += [".sp" + l[3:] if l.rstrip("\r\n") == ".TP" else l for l in b[j1:j2]]
         else:
-            out += a[i1:i2] + [l for l in b[j1:j2] if F11.search(l)]
+            out += a[i1:i2] + [l for l in b[j1:j2] if wanted(l)]
     return "".join(out).replace("RIPGREP_THREADS", "GREP_THREADS")
 
 
@@ -172,7 +180,7 @@ def main():
         # the CRs are kept: the official Windows release prints the lines that come from its
         # templates (include_str!, checked out with CRLF) with \r\n; grepper drops them on
         # other systems, where rg's builds have none
-        text = splice(rg_text(a.rg, args), rg_text(a.rg16, args), SPLICE[args[-1]])
+        text = splice(rg_text(a.rg, args), rg_text(a.rg16, args), args[-1])
         lines.append("%s :: %s" % (name, odin_string(grepperize(text))))
         lines.append("")
     path = os.path.join(ROOT, "src", "doc_text.odin")

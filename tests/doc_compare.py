@@ -45,7 +45,7 @@ def main():
         rc, out = run(a.rg, args)
         text = out.decode("utf-8")
         if args[-1] in gen_docs.SPLICE:
-            text = gen_docs.splice(text, run(a.rg16, args)[1].decode("utf-8"), gen_docs.SPLICE[args[-1]])
+            text = gen_docs.splice(text, run(a.rg16, args)[1].decode("utf-8"), args[-1])
         want = gen_docs.grepperize(text, version)
         if os.name != "nt":
             want = want.replace("\r", "")

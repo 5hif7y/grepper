@@ -330,7 +330,6 @@ CASES = [
     ("hyperlink host, a relative path to the program", HL + ["file", "--hostname-bin", "./" + os.path.basename(HOSTBIN), "-l", "alpha", "plain.txt"]),
     ("hyperlink host, no such program", HL + ["file", "--hostname-bin", "./no-such-hostbin", "-l", "alpha", "plain.txt"]),
     ("hyperlink error, unknown variable", ["--hyperlink-format", "x://{path}{nope}", "alpha", "plain.txt"]),
-    ("hyperlink error, unknown alias", ["--hyperlink-format", "nope", "alpha", "plain.txt"]),
     ("hyperlink error, no path", ["--hyperlink-format", "x://{line}", "alpha", "plain.txt"]),
     ("hyperlink error, column without line", ["--hyperlink-format", "x://{path}{column}", "alpha", "plain.txt"]),
     ("hyperlink error, bad scheme", ["--hyperlink-format", "x y://{path}", "alpha", "plain.txt"]),

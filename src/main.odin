@@ -11,7 +11,18 @@ import pcre2 "pcre2"
 VERSION :: "0.0.1"
 
 main :: proc() {
+	stdout_init()
 	os.exit(run(program_args()[1:]))
+}
+
+// output written by main.rs with `?`: a broken pipe exits 0 (main's graceful termination),
+// any other write error is printed and exits 2
+write_or_fail :: proc(b: []u8, code: int) -> int {
+	if e := write_stdout(b); e != "" {
+		eprint_error(e)
+		return 2
+	}
+	return code
 }
 
 eprint_error :: proc(msg: string) {
@@ -72,20 +83,15 @@ run :: proc(args: []string) -> int {
 	switch low.special {
 	case .None:
 	case .Help_Short:
-		write_stdout(transmute([]u8)doc_text(DOC_HELP_SHORT))
-		return 0
+		return write_or_fail(transmute([]u8)doc_text(DOC_HELP_SHORT), 0)
 	case .Help_Long:
-		write_stdout(transmute([]u8)doc_text(DOC_HELP_LONG))
-		return 0
+		return write_or_fail(transmute([]u8)doc_text(DOC_HELP_LONG), 0)
 	case .Version_Short:
-		write_stdout(transmute([]u8)version_short())
-		return 0
+		return write_or_fail(transmute([]u8)version_short(), 0)
 	case .Version_Long:
-		write_stdout(transmute([]u8)version_long())
-		return 0
+		return write_or_fail(transmute([]u8)version_long(), 0)
 	case .Version_PCRE2:
-		write_stdout(transmute([]u8)pcre2_version_text())
-		return 0
+		return write_or_fail(transmute([]u8)pcre2_version_text(), 0)
 	}
 	if low.no_config {
 		log_debug("grepper::flags::parse", "not reading config files because --no-config is present")
@@ -142,6 +148,10 @@ run :: proc(args: []string) -> int {
 		matched = run_walk(&h, &m, false, cfg)
 	case .Files:
 		matched = run_walk(&h, nil, true)
+		if files_write_err != "" {
+			eprint_error(files_write_err)
+			return 2
+		}
 	case .Types:
 		// --type-list: every type with its globs, sorted; exit 1 if there are none
 		o: Out
@@ -154,13 +164,11 @@ run :: proc(args: []string) -> int {
 			}
 			out_str(&o, "\n")
 		}
-		write_stdout(o.buf[:])
-		return 0 if len(h.types.defs) > 0 else 1
+		return write_or_fail(o.buf[:], 0 if len(h.types.defs) > 0 else 1)
 	case .Generate:
 		// main.rs's generate: the man page or a shell's completions
 		texts := [Generate_Mode]string{.Man = DOC_MAN, .Complete_Bash = DOC_COMPLETE_BASH, .Complete_Zsh = DOC_COMPLETE_ZSH, .Complete_Fish = DOC_COMPLETE_FISH, .Complete_PowerShell = DOC_COMPLETE_POWERSHELL}
-		write_stdout(transmute([]u8)doc_text(texts[h.mode.generate]))
-		return 0
+		return write_or_fail(transmute([]u8)doc_text(texts[h.mode.generate]), 0)
 	}
 	if matched && (h.quiet || !messages_errored) { return 0 }
 	if messages_errored { return 2 }

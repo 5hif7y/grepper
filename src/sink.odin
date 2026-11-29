@@ -2,6 +2,7 @@
 package grepper
 
 import "core:fmt"
+import "core:strings"
 
 // grep-searcher's Sink: what the searcher reports, and the printer that receives it (the
 // standard printer, or the summary one for -c, --count-matches, -l, --files-without-match
@@ -30,30 +31,44 @@ Sink :: union {
 	^JSON_Sink,
 }
 
-sink_matched :: proc(sink: ^Sink, s: ^Searcher, m: ^Sink_Match) -> bool {
+// whether the printer's output is still written: false once a write to stdout failed while
+// streaming, which stops the search as the writer's io::Error does in grep-searcher
+sink_continue :: #force_inline proc(sink: ^Sink) -> bool {
 	switch k in sink^ {
-	case ^Standard_Sink: return standard_matched(k, s, m)
-	case ^Summary_Sink: return summary_matched(k, s, m)
-	case ^JSON_Sink: return json_matched(k, s, m)
+	case ^Standard_Sink: return !k.p.out.failed
+	case ^Summary_Sink: return !k.p.out.failed
+	case ^JSON_Sink: return !k.p.out.failed
 	}
-	return false
+	return true
+}
+
+sink_matched :: proc(sink: ^Sink, s: ^Searcher, m: ^Sink_Match) -> bool {
+	ok: bool
+	switch k in sink^ {
+	case ^Standard_Sink: ok = standard_matched(k, s, m)
+	case ^Summary_Sink: ok = summary_matched(k, s, m)
+	case ^JSON_Sink: ok = json_matched(k, s, m)
+	}
+	return ok && sink_continue(sink)
 }
 
 sink_context :: proc(sink: ^Sink, s: ^Searcher, c: ^Sink_Context) -> bool {
+	ok: bool
 	switch k in sink^ {
-	case ^Standard_Sink: return standard_context(k, s, c)
-	case ^Summary_Sink: return true
-	case ^JSON_Sink: return json_context(k, s, c)
+	case ^Standard_Sink: ok = standard_context(k, s, c)
+	case ^Summary_Sink: ok = true
+	case ^JSON_Sink: ok = json_context(k, s, c)
 	}
-	return false
+	return ok && sink_continue(sink)
 }
 
 sink_context_break :: proc(sink: ^Sink, s: ^Searcher) -> bool {
+	ok: bool
 	switch k in sink^ {
-	case ^Standard_Sink: return standard_context_break(k, s)
-	case ^Summary_Sink, ^JSON_Sink: return true
+	case ^Standard_Sink: ok = standard_context_break(k, s)
+	case ^Summary_Sink, ^JSON_Sink: ok = true
 	}
-	return false
+	return ok && sink_continue(sink)
 }
 
 sink_binary_data :: proc(sink: ^Sink, s: ^Searcher, offset: int) -> bool {
@@ -123,6 +138,11 @@ Out :: struct {
 	// prints through a block-buffered stdout. Holding a whole file's output instead cost a
 	// 524 MiB file with 901,441 matching lines 116,228 page faults and 11 mremaps (rg: 971)
 	stream:        bool,
+	// a write to stdout failed while streaming: the rest of the haystack's output is dropped
+	// and the sink stops the search (sink_continue); write_err is the message (heap), empty
+	// for a broken pipe
+	failed:        bool,
+	write_err:     string,
 }
 
 OUT_STREAM_AT :: 1 << 16
@@ -130,7 +150,13 @@ OUT_STREAM_AT :: 1 << 16
 // the buffer to stdout, as if it were still held: count_from goes back by what left, so
 // out_count still measures from reset_count (it can then be negative), and total grows
 out_flush :: proc(o: ^Out) {
-	write_stdout(o.buf[:])
+	if !o.failed {
+		e := write_stdout(o.buf[:])
+		if e != "" || is_stdout_closed() {
+			o.failed = true
+			o.write_err = strings.clone(e)
+		}
+	}
 	o.total += len(o.buf)
 	o.count_from -= len(o.buf)
 	clear(&o.buf)
@@ -144,6 +170,7 @@ out_clear :: proc(o: ^Out) {
 	o.total += len(o.buf)
 	clear(&o.buf)
 	o.count_from = 0
+	o.failed = false
 }
 
 out_write :: #force_inline proc(o: ^Out, b: []u8) {

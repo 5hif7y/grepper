@@ -12,8 +12,9 @@ import "core:sys/posix"
 // onto pipes made with O_CLOEXEC, stdin inherited or dup2'd from a file, an empty signal mask.
 // The errno an exec fails with comes back from posix_spawnp, so the message is std's ("No
 // such file or directory (os error 2)", "Permission denied (os error 13)"); Odin's
-// os.process_start reports every unexecutable path as not found. The child keeps the default
-// SIGPIPE, as std leaves it, so one stopped early dies of it with nothing on stderr.
+// os.process_start reports every unexecutable path as not found. grepper ignores SIGPIPE
+// (stdout_init), and the child gets the default back through POSIX_SPAWN_SETSIGDEF, as std
+// resets it, so one stopped early dies of it with nothing on stderr.
 
 Child :: struct {
 	pid:    posix.pid_t,
@@ -32,10 +33,12 @@ foreign libc {
 	posix_spawnattr_destroy :: proc(attr: rawptr) -> c.int ---
 	posix_spawnattr_setflags :: proc(attr: rawptr, flags: c.short) -> c.int ---
 	posix_spawnattr_setsigmask :: proc(attr: rawptr, mask: rawptr) -> c.int ---
+	posix_spawnattr_setsigdefault :: proc(attr: rawptr, set: ^posix.sigset_t) -> c.int ---
 	pipe2 :: proc(fds: ^[2]c.int, flags: c.int) -> c.int ---
 }
 
 @(private="file") POSIX_SPAWN_SETSIGMASK :: 0x08 when ODIN_OS == .Linux else 0x08
+@(private="file") POSIX_SPAWN_SETSIGDEF :: 0x04 when ODIN_OS == .Linux else 0x04
 @(private="file") O_CLOEXEC :: 0o2000000 when ODIN_OS == .Linux else 0x01000000
 
 // io::Error's Display for an OS error: strerror_r's text, then " (os error N)"
@@ -63,7 +66,11 @@ child_spawn :: proc(argv: []string, stdin: Maybe(Hay_File) = nil) -> (ch: Child,
 	posix_spawn_file_actions_adddup2(&fa, out[1], 1)
 	posix_spawn_file_actions_adddup2(&fa, errp[1], 2)
 	posix_spawnattr_setsigmask(&attr, &mask)
-	posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK)
+	pipe_default: posix.sigset_t
+	posix.sigemptyset(&pipe_default)
+	posix.sigaddset(&pipe_default, .SIGPIPE)
+	posix_spawnattr_setsigdefault(&attr, &pipe_default)
+	posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)
 	pid: posix.pid_t
 	e := posix.posix_spawnp(&pid, cargs[0], &fa, &attr, raw_data(cargs), posix.environ)
 	posix_spawn_file_actions_destroy(&fa)

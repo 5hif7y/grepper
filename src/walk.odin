@@ -62,9 +62,24 @@ write_lossy :: proc(b: ^strings.Builder, s: string) {
 	}
 }
 
-write_stdout :: proc(b: []u8) {
-	if len(b) > 0 { os.write(os.stdout, b) }
+// stdout's reader is gone (a broken pipe): set once by any thread, after which nothing more
+// is written and the run stops, quietly, as ripgrep's "graceful termination"
+stdout_closed: bool
+
+// a write to stdout: "" when written (or dropped, once stdout_closed), else the error's
+// message (temporary memory). A broken pipe returns "" and sets stdout_closed
+write_stdout :: proc(b: []u8) -> (err: string) {
+	if len(b) == 0 || sync.atomic_load(&stdout_closed) { return }
+	closed: bool
+	closed, err = stdout_raw_write(b)
+	if closed { sync.atomic_store(&stdout_closed, true) }
+	return
 }
+
+is_stdout_closed :: #force_inline proc() -> bool { return sync.atomic_load(&stdout_closed) }
+
+// a write error of --files, which ends the run (files and files_parallel return it to main)
+files_write_err: string
 
 // What one thread does with the haystacks it gets: search them (a Worker, its own matcher
 // and printer) or, with --files, print their paths. As in ripgrep, the thread that walks a
@@ -109,12 +124,7 @@ consume :: proc(c: ^Consumer, hay: Haystack) {
 		hyperlink_end(&c.o, link)
 		out_write(&c.o, []u8{term})
 		free_all(context.temp_allocator)
-		if len(c.o.buf) >= OUT_STREAM_AT {
-			sync.lock(&sh.out_lock)
-			write_stdout(c.o.buf[:])
-			sync.unlock(&sh.out_lock)
-			clear(&c.o.buf)
-		}
+		if len(c.o.buf) >= OUT_STREAM_AT { files_flush(c) }
 		return
 	}
 	if sync.atomic_load(&sh.quit) { return }
@@ -122,33 +132,61 @@ consume :: proc(c: ^Consumer, hay: Haystack) {
 	out := worker_out(&c.w)
 	out_clear(out)
 	has_match, err := worker_search(&c.w, hay)
+	if out.failed {
+		// one searching thread writes stdout as it searches: the write error is the search's
+		// error (grep-searcher returns the writer's), so nothing of the haystack is counted.
+		// A broken pipe ends the run (search's `break`), any other error is the haystack's
+		// message (its `continue`)
+		has_match, err = false, nil
+		if is_stdout_closed() {
+			sync.atomic_store(&sh.quit, true)
+		} else {
+			err_message(sh, hay.path, ": ", out.write_err)
+		}
+		delete(out.write_err)
+		out.write_err = ""
+		c.w.stats = {}
+	}
 	if msg, bad := err.?; bad {
 		err_message(sh, hay.path, ": ", msg)
 	}
-	free_all(context.temp_allocator)
+	werr: string
 	sync.lock(&sh.out_lock)
 	if has_match { sh.matched = true }
-	if len(out.buf) > 0 {
+	if len(out.buf) > 0 && !out.failed {
 		if sep, has := sh.h.file_separator.?; has && sh.h.threads > 1 && sh.printed {
-			write_stdout(transmute([]u8)sep)
-			write_stdout([]u8{'\n'})
+			werr = write_stdout(transmute([]u8)sep)
+			if werr == "" { werr = write_stdout([]u8{'\n'}) }
 		}
-		write_stdout(out.buf[:])
+		if werr == "" { werr = write_stdout(out.buf[:]) }
 		sh.printed = true
 	}
 	if sh.matched && sh.h.quit_after_match { sync.atomic_store(&sh.quit, true) }
+	// search_parallel's print error: a broken pipe quits the walk; any other is the
+	// haystack's message, and the walk goes on
+	if is_stdout_closed() { sync.atomic_store(&sh.quit, true) }
 	stats_add(&sh.stats, c.w.stats)
 	c.w.stats = {}
 	sync.unlock(&sh.out_lock)
+	if werr != "" { err_message(sh, hay.path, ": ", werr) }
+	free_all(context.temp_allocator)
+}
+
+// --files' paths to stdout. As files and files_parallel: a broken pipe ends the listing, any
+// other write error ends the run with that error (main prints it, exit 2)
+files_flush :: proc(c: ^Consumer) {
+	sh := c.sh
+	sync.lock(&sh.out_lock)
+	if files_write_err == "" {
+		if e := write_stdout(c.o.buf[:]); e != "" { files_write_err = strings.clone(e) }
+	}
+	if is_stdout_closed() || files_write_err != "" { sync.atomic_store(&sh.quit, true) }
+	sync.unlock(&sh.out_lock)
+	clear(&c.o.buf)
 }
 
 consumer_done :: proc(c: ^Consumer) {
-	if c.files && len(c.o.buf) > 0 {
-		sync.lock(&c.sh.out_lock)
-		write_stdout(c.o.buf[:])
-		sync.unlock(&c.sh.out_lock)
-		clear(&c.o.buf)
-	}
+	if c.files && len(c.o.buf) > 0 { files_flush(c) }
 }
 
 // the channel's end, for a walk on one thread feeding several searchers
@@ -658,6 +696,7 @@ run_walk :: proc(h: ^Hi_Args, m: ^Matcher, files_mode: bool, cfg_in: ^Ignore_Sha
 	if h.has_implicit_path && !sh.searched && !files_mode {
 		err_message(&sh, "No files were searched, which means ripgrep probably applied a filter you didn't expect.\nRunning with --debug will show why files are being skipped.")
 	}
+	// the stats' write errors are ignored, as print_stats' callers do
 	if h.stats && !files_mode {
 		o: Out
 		print_stats(&o, h.mode.search, sh.stats, time.tick_since(started))

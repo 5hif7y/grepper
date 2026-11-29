@@ -19,10 +19,10 @@ repeated here; where an item refines one, it says so.
 
 | # | What | Where | Known |
 |---|---|---|---|
-| G1 | A closed stdout does not stop the search: write errors are dropped, so `grepper -uuu -j1 -F e . \| head -1` walks everything. Over Research-LLOG on Windows: rg 0.13 s, grepper 23.4 s. A full disk on `> file` ends with truncated output, no message and exit 0 or 1. rg stops on BrokenPipe and reports other write errors | `walk.odin:66` (`write_stdout`), `sink.odin:132` (`out_flush`) | verified |
+| G1 | ~~A closed stdout does not stop the search~~ **Fixed:** stdout is written by WriteFile/write(2) with the error kept (`stdout_windows.odin`, `stdout_other.odin`), and handled as rg's main.rs does: a broken pipe (ERROR_NO_DATA or ERROR_BROKEN_PIPE, EPIPE with SIGPIPE ignored as Rust's runtime does, the default given back to children) stops the walk quietly; any other error is the haystack's message (search), or ends the run with exit 2 (`--files`, `--type-list`, help, `--generate`); the stats' errors are ignored. `grepper -uuu -j1 -F e . \| head -1` over Research-LLOG: 0.02 s (rg 0.06 s), was 23.4 s. `tests/pipe_compare.py` (15/15 on Windows and Linux, a closed pipe in every mode and `/dev/full`), red check `tests/red/g1_broken_pipe.py` (9 of 15 fail with the error dropped). Found on the way: PARITY B7 | `walk.odin` (`write_stdout`), `sink.odin` (`out_flush`, `sink_continue`) | fixed |
 | G2 | A root that cannot be listed reports the wrong error: `--files "C:/System Volume Information"` gives `The system cannot find the file specified. (os error 2)`, where rg gives `Access is denied. (os error 5)`. `list_dir` returns only a bool, and the caller assumes Not_Exist. A `FindNextFileW` or `readdir` error mid-listing silently truncates the directory | `walk.odin:312-315`, `dir_windows.odin:42-44,59`, `dir_other.odin:29,33-34` | verified |
 | G3 | The path in a walk error: in a search without paths, rg names an unreadable child directory `./locked`, grepper names it `locked` | `walk.odin` (the message for a child of the implicit `./` root) | verified |
-| G4 | `--line-buffered` and `--block-buffered` are parsed and then ignored: `Hi_Args.buffer` is never read, and output is buffered by thread count alone. PARITY's row for buffering ("each file's output whole") does not match `sink.odin` either | `hiargs.odin:359`, `sink.odin:121-128`, `PARITY.md:43` | verified (no reader of the field) |
+| G4 | `--line-buffered` and `--block-buffered` are parsed and then ignored: `Hi_Args.buffer` is never read, and output is buffered by thread count alone. PARITY's row for buffering ("each file's output whole") does not match `sink.odin` either With one thread each file's output is written whole once searched, where rg's block buffer spans files: on `/dev/full`, `-j1 -c` names every file in a write error, rg the one being searched when its 8 KiB fill (`tests/pipe_compare.py` compares the messages without paths) | `hiargs.odin:359`, `sink.odin:121-128`, `PARITY.md:43` | verified (no reader of the field) |
 | G5 | An unreadable `.gitignore` (permission denied) is skipped without a word, where rg reports every error but NotFound; an unreadable `--ignore-file` is reported as os error 2 whatever the cause | `gitignore.odin:136-137`, `ignore_dir.odin:81-82`, `walk.odin:581-582` | read |
 | G6 | A glob error in an ignore file lacks rg's `line N:`: `./sub\.gitignore: error parsing glob 'a{'` against rg's `./sub\.gitignore: line 1: error parsing glob ...` (the line number is counted, never printed) | `gitignore.odin:124,157` | measured |
 | G7 | Windows: stdout's terminal check is Odin's `os.is_tty` (GetFileType is a character device), while stdin's follows Rust's IsTerminal (GetConsoleMode, plus msys and cygwin ptys). So `> NUL` counts as a terminal and mintty does not, and colour, heading and line-number defaults follow. Belongs with T3 (a console harness) | `hiargs.odin:119`, `args_windows.odin:56` | read |
@@ -30,6 +30,7 @@ repeated here; where an item refines one, it says so.
 | G9 | A deleted working directory (Linux) is not an error: `--glob`, `--pre-glob` and `--ignore-file` are rooted at "" and match silently, where rg fails at startup | `hiargs.odin:271,290`, `walk.odin:577` | read |
 | G10 | `PATH` for `-z` and `--pre` is read with `os.lookup_env`, so on Windows an empty `PATH` is "not found", unlike Rust's var_os (`env_lookup` exists for that and has one caller) | `decompress.odin:236`, `hiargs.odin:435` | read |
 | G11 | Unix: OS errors other than Not_Exist fall back to Odin's text, not Rust's `message (os error N)`; the right formatters (`errno_message`, `win_error_message`) live in the decompress files | `search_worker.odin:357`, `decompress_other.odin:42`, `decompress_windows.odin:98` | read |
+| G12 | Write errors on stderr are ignored; rg's messages exit 0 on a broken pipe and 2 on any other error (eprintln_locked). Left from G1 | `walk.odin` (`err_message`), `main.odin` (`eprint_error`), `logger.odin` | read |
 
 ## 2. Memory that grows with the input
 
@@ -98,7 +99,7 @@ spawned at that instant can inherit the descriptor.
 
 ## Order when grepper resumes
 
-1. G1 (broken pipe), M1 and M2 (memory that a large tree or file makes visible), M3.
+1. ~~G1~~ (fixed), M1 and M2 (memory that a large tree or file makes visible), M3.
 2. G2, G3, G5, G6, G11 with S8 (one error formatter), each with its case in `compare.py`.
 3. I1, I3, I4, I5 and I9/T6 (the runner, the red checks of I6 kept in `tests/red/`), so every
    later fix runs on a clean, reproducible suite.

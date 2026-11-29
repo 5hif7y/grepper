@@ -96,6 +96,7 @@ run :: proc(args: []string) -> int {
 		return 2
 	}
 	hyperlink_config_init(low.hyperlink_format, low.hostname_bin)
+	if h.mode.kind == .Search { skip_stdout = stdout_ident() }
 	matched := false
 	switch h.mode.kind {
 	case .Search:

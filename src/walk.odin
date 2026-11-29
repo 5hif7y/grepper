@@ -299,6 +299,10 @@ ignore_message :: proc(msg: string) {
 
 global_hi: ^Hi_Args
 
+// WalkBuilder::skip_stdout: in search mode, the file stdout is redirected to (if it is one),
+// which the walk does not search; a path given on the command line is still searched
+skip_stdout: Maybe(File_Ident)
+
 walk_dir :: proc(w: ^Walker, ig: ^Ignore_Node, dir: string, depth: int) {
 	sh := w.sh
 	h := sh.h
@@ -353,6 +357,20 @@ walk_dir :: proc(w: ^Walker, ig: ^Ignore_Node, dir: string, depth: int) {
 		if ignore_matched_entry(node, path, is_dir, hidden) == .Ignore {
 			delete(path)
 			continue
+		}
+		if so, has := skip_stdout.?; has {
+			// the entry's inode only when it is the entry itself (a followed link is the
+			// target's)
+			equal, perr := path_equals(path, 0 if e.is_link else e.ino, so)
+			if perr != "" {
+				err_message(sh, haystack_path(sh, path), ": ", perr)
+				delete(path)
+				continue
+			}
+			if equal {
+				delete(path)
+				continue
+			}
 		}
 		if !is_dir && !e.size_ok && !e.is_link && h.max_filesize != nil {
 			// a lister that gives no size (readdir): stat only when --max-filesize needs it

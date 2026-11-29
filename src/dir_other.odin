@@ -13,6 +13,7 @@ Dir_Entry :: struct {
 	is_hidden: bool,   // always false: on Unix only the leading '.' hides
 	size:      u64,
 	size_ok:   bool,   // false: not read (the walk stats the file when it needs the size)
+	ino:       u64,    // d_ino, for the comparison with stdout's file
 }
 
 // A directory's entries from opendir/readdir alone, as walkdir reads them: the name and the
@@ -30,7 +31,7 @@ list_dir :: proc(dir: string, allocator := context.allocator) -> (out: [dynamic]
 		if e == nil { break }
 		name := string(cstring(raw_data(e.d_name[:])))
 		if name == "." || name == ".." { continue }
-		ent := Dir_Entry{name = strings.clone(name, allocator)}
+		ent := Dir_Entry{name = strings.clone(name, allocator), ino = u64(e.d_ino)}
 		t := e.d_type
 		if t == .UNKNOWN {
 			path := strings.clone_to_cstring(path_join_tmp(dir, name), context.temp_allocator)

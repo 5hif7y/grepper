@@ -29,6 +29,7 @@ Dir_Entry :: struct {
 	is_hidden: bool,   // FILE_ATTRIBUTE_HIDDEN: hidden to ripgrep on Windows, as a leading '.'
 	size:    u64,
 	size_ok: bool,     // always true: FindNextFileW gives the size
+	ino:     u64,      // always 0: the comparison with stdout's file opens the path
 }
 
 list_dir :: proc(dir: string, allocator := context.allocator) -> (out: [dynamic]Dir_Entry, ok: bool) {

@@ -153,6 +153,8 @@ CASES = [
     ("eight patterns", ["-F", "-n"] + sum([["-e", w] for w in ("alpha", "beta", "gamma", "delta", "again", "last", "line", "zzz")], []) + ["plain.txt"]),
     ("utf8 literal", ["-F", "-n", "café", "utf8.txt"]),
     ("missing file", ["-F", "alpha", "plain.txt", "does_not_exist.txt"]),
+    # a missing directory on the way: Windows reports ERROR_PATH_NOT_FOUND (os error 3)
+    ("missing directory", ["-F", "alpha", "plain.txt", "no_such_dir/x.txt"]),
     ("binary explicit", ["-F", "-n", "alpha", "binary.bin"]),
     ("binary explicit -c", ["-F", "-c", "alpha", "binary.bin"]),
     ("binary explicit -l", ["-F", "-l", "alpha", "binary.bin"]),

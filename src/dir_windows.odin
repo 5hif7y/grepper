@@ -2,6 +2,7 @@
 #+build windows
 package grepper
 
+import "core:os"
 import "core:strings"
 import win32 "core:sys/windows"
 
@@ -67,3 +68,15 @@ haystack_filter_debug :: proc(path: string) -> string { return "" }
 
 // DirEntry::metadata of a symlink not followed: the size FindNextFileW gave for the link
 link_size :: proc(path: string, e: Dir_Entry) -> (u64, bool) { return e.size, true }
+
+// the error std::fs::metadata reports for a path that cannot be read: Windows' own code
+// (ERROR_PATH_NOT_FOUND for a missing directory, not only ERROR_FILE_NOT_FOUND, which Odin's
+// os.Error folds them into)
+stat_error_message :: proc(path: string, err: os.Error) -> string {
+	wpath := win32.utf8_to_wstring(path, context.temp_allocator)
+	data: win32.WIN32_FILE_ATTRIBUTE_DATA
+	if !win32.GetFileAttributesExW(wpath, win32.GetFileExInfoStandard, &data) {
+		return win_error_message(win32.GetLastError())
+	}
+	return os_error_message(err)
+}

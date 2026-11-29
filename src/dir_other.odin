@@ -3,6 +3,7 @@
 package grepper
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sys/linux"
 import "core:sys/posix"
@@ -128,3 +129,6 @@ link_size :: proc(path: string, e: Dir_Entry) -> (u64, bool) {
 	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK { return 0, false }
 	return u64(max(st.st_size, 0)), true
 }
+
+// the error std::fs::metadata reports: errno's, which os.Error keeps
+stat_error_message :: proc(path: string, err: os.Error) -> string { return os_error_message(err) }

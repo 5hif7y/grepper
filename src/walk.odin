@@ -484,7 +484,7 @@ walk_roots :: proc(w: ^Walker) {
 		fi, err := os.stat(path, context.allocator)
 		if err != nil {
 			// walkdir's error for the root, with the path ripgrep adds in front
-			err_message(sh, path, ": IO error for operation on ", path, ": ", os_error_message(err))
+			err_message(sh, path, ": IO error for operation on ", path, ": ", stat_error_message(path, err))
 			clear(&w.parents_cache)      // ripgrep drops the previous root's chain here
 			continue
 		}

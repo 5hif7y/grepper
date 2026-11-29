@@ -188,6 +188,9 @@ benchmarked against the crate it replaces), then used here. "NVOL: has" names a 
 already ships; "NVOL: new" one to write there. The order is the order of work. Items finished
 since the previous list are under "Done" at the end, with their commits.
 
+The audit of 2026-11-29 (after F11) lists what this list does not: bugs no test sees, memory
+that grows with the input, structure and test infrastructure. See `docs/DEBT.md`.
+
 ### 1. Speed: beat rg on every row of `tests/bench.py`, and in `-U`
 
 | # | Item | NVOL |

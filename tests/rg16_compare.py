@@ -69,11 +69,34 @@ CASES = [
     ("git config global", ["-l", "alpha"], {".git": None, "gconf": b"[core]\n\texcludesFile = EXCL\n", "excl": b"*.md\n"}, {"GIT_CONFIG_GLOBAL": "gconf"}),
     ("git config system", ["-l", "alpha"], {".git": None, "sconf": b"[core]\n\texcludesFile = EXCL\n", "excl": b"*.log\n"}, {"GIT_CONFIG_SYSTEM": "sconf"}),
     ("git config tilde", ["-l", "alpha"], {".git": None, "gconf": b"[core]\n\texcludesFile = ~/excl\n", "excl": b"*.md\n"}, {"GIT_CONFIG_GLOBAL": "gconf", "HOME": "."}),
+    ("in", ["-l", "alpha", "--in", "list"], {"list": b"a.txt\nsub/c.txt\n"}, {}),
+    ("in, crlf and no final newline", ["-l", "alpha", "--in", "list"], {"list": b"a.txt\r\nb.md"}, {}),
+    ("in, in order with positionals", ["-l", "-j1", "alpha", "x.c", "--in", "list", "b.md"], {"list": b"a.txt\nsub/c.txt\n"}, {}),
+    ("in, a directory", ["-l", "--sort", "path", "alpha", "--in", "list"], {"list": b"sub\n"}, {}),
+    ("in, twice", ["-l", "alpha", "--in", "l1", "--in=l2"], {"l1": b"a.txt\n", "l2": b"b.md\n"}, {}),
+    ("in0", ["-l", "alpha", "--in0", "list"], {"list": b"a.txt\x00sub/c.txt\x00"}, {}),
+    ("in0, no final NUL", ["-l", "alpha", "--in0", "list"], {"list": b"a.txt\x00b.md"}, {}),
+    ("in, empty", ["-l", "alpha", "--in", "list"], {"list": b""}, {}),
+    ("in, empty with a positional", ["-l", "alpha", "--in", "list", "a.txt"], {"list": b""}, {}),
+    ("in, missing file", ["-l", "alpha", "--in", "nope"], {}, {}),
+    ("in, a NUL in a line", ["-l", "alpha", "--in", "list"], {"list": b"a.txt\x00b.md\n"}, {}),
+    ("in, an empty line", ["-l", "alpha", "--in", "list"], {"list": b"a.txt\n\nb.md\n"}, {}),
+    ("in, a missing path", ["-l", "alpha", "--in", "list"], {"list": b"a.txt\nnope.txt\n"}, {}),
+    ("in, no pattern", ["--in", "list"], {"list": b"a.txt\n"}, {}),
+    ("in, files mode", ["--files", "--in", "list"], {"list": b"a.txt\nsub\n"}, {}),
+    ("in, from stdin", ["-l", "alpha", "--in", "-"], {}, {}, b"a.txt\nb.md\n"),
+    ("in0, from stdin", ["-l", "alpha", "--in0", "-"], {}, {}, b"a.txt\x00b.md\x00"),
+    ("in, a - line", ["-c", "alpha", "--in", "list"], {"list": b"a.txt\n-\n"}, {}, b"alpha from stdin\n"),
+    ("in, two - lines", ["-c", "alpha", "--in", "list"], {"list": b"-\n-\n"}, {}, b"alpha from stdin\n"),
+    ("in, a - line and -", ["-c", "alpha", "--in", "list", "-"], {"list": b"-\n"}, {}, b"alpha from stdin\n"),
+    ("in, stdin twice", ["-l", "alpha", "--in", "-", "--in", "-"], {}, {}, b"a.txt\n"),
+    ("in, stdin and -", ["-c", "alpha", "--in", "-", "-"], {}, {}, b"a.txt\n"),
+    ("in, -f - and --in -", ["-l", "-f", "-", "--in", "-"], {}, {}, b"alpha\n"),
     ("git config tilde inside", ["-l", "alpha"], {".git": None, "gconf": b"[core]\n\texcludesFile = EXCLDIR/A~1/excl\n", "A~1/excl": b"*.md\n"}, {"GIT_CONFIG_GLOBAL": "gconf", "HOME": "nohome"}),
 ]
 
 
-def run(exe, args, extra, env_in, which):
+def run(exe, args, extra, env_in, which, stdin=None):
     base = tempfile.mkdtemp()
     try:
         for name, data in list(TREE.items()) + list(extra.items()):
@@ -98,8 +121,11 @@ def run(exe, args, extra, env_in, which):
             env[k] = v
             if k == "HOME" and os.name == "nt":
                 env["USERPROFILE"] = env[k]
-        r = subprocess.run([exe, "-j1" if "-j1" not in args and "THREADS" not in env_in else "--no-config", *args],
-                           cwd=base, capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=60)
+        cmd = [exe, "-j1" if "-j1" not in args and "THREADS" not in env_in else "--no-config", *args]
+        if stdin is None:
+            r = subprocess.run(cmd, cwd=base, capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=60)
+        else:
+            r = subprocess.run(cmd, cwd=base, capture_output=True, input=stdin, env=env, timeout=60)
         out = r.stdout
         if "--stats" in args:
             out = b"\n".join(l for l in out.split(b"\n") if b"seconds" not in l)
@@ -118,12 +144,14 @@ def main():
     if not a.rg16:
         sys.exit("rg 16.0.0 is needed: --rg16 PATH or RG16")
     bad = n = 0
-    for name, args, extra, env in CASES:
+    for case in CASES:
+        name, args, extra, env = case[:4]
+        stdin = case[4] if len(case) > 4 else None
         if a.k not in name:
             continue
         n += 1
-        g = run(a.grepper, args, extra, env, "grepper")
-        r = run(a.rg16, args, extra, env, "rg")
+        g = run(a.grepper, args, extra, env, "grepper", stdin)
+        r = run(a.rg16, args, extra, env, "rg", stdin)
         same = g[:2] == r[:2] and (g[0] != 2 or g[2].replace(b"GREP_THREADS", b"RIPGREP_THREADS") == r[2])
         if not same:
             bad += 1

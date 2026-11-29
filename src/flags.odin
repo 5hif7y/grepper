@@ -74,6 +74,8 @@ Low_Args :: struct {
 	special:              Special_Mode,
 	mode:                 Mode,
 	positional:           [dynamic]string,
+	// the positionals, --in and --in0 in command line order (ripgrep 16.0.0's InputSource)
+	inputs:               [dynamic]Input_Source,
 	patterns:             [dynamic]Pattern_Source,
 	binary:               Binary_Mode,
 	boundary:             Boundary_Mode,
@@ -427,6 +429,14 @@ FLAGS := [?]Flag{
 		if e != "" { return strings.concatenate({"invalid hyperlink format: ", e}) }
 		a.hyperlink_format = f; return nil
 	}},
+	// --in and --in0 (ripgrep 16.0.0, #273): paths to search read from a file (- for stdin),
+	// one per line or NUL terminated, in their place among the positional paths
+	{long = "in", update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
+		append(&a.inputs, Input_Source{.Line_Terminated, v.value}); return nil
+	}},
+	{long = "in0", update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
+		append(&a.inputs, Input_Source{.Nul_Terminated, v.value}); return nil
+	}},
 	{long = "iglob", update = proc(v: Flag_Value, a: ^Low_Args) -> Err {
 		append(&a.iglobs, v.value); return nil
 	}},
@@ -746,6 +756,7 @@ parse_low :: proc(raw: []string, a: ^Low_Args) -> (err: string) {
 		i += 1
 		if no_more || len(arg) < 2 || arg[0] != '-' {
 			append(&a.positional, arg)
+			append(&a.inputs, Input_Source{.Positional, arg})
 			continue
 		}
 		if arg == "--" {
@@ -868,4 +879,24 @@ suggest :: proc(unknown: string) -> string {
 		strings.write_string(&b, n)
 	}
 	return strings.to_string(b)
+}
+
+Input_Kind :: enum { Positional, Line_Terminated, Nul_Terminated }
+
+Input_Source :: struct {
+	kind:  Input_Kind,
+	value: string,
+}
+
+// InputSource's Display: "stdin" for -, else the path
+input_display :: proc(i: Input_Source) -> string { return "stdin" if i.value == "-" else i.value }
+
+// InputSource::flag
+input_flag :: proc(i: Input_Source) -> string {
+	switch i.kind {
+	case .Positional: return "input"
+	case .Line_Terminated: return "--in"
+	case .Nul_Terminated: return "--in0"
+	}
+	return ""
 }

@@ -4,6 +4,7 @@ package grepper
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:unicode/utf8"
 
 // ripgrep's HiArgs (crates/core/flags/hiargs.rs): the low-level flags resolved against the
 // environment (is stdout a terminal, is stdin readable, which paths exist) into what the
@@ -118,6 +119,13 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	h.is_terminal_stdout = os.is_tty(os.stdout)
 	stdin_consumed := false
 
+	// with --in or --in0 the paths are collected as ripgrep 16.0.0 does (Paths::from_low_args
+	// over InputSource); without them as 14.1.1 does, whose messages differ
+	has_in := false
+	for i in low.inputs { if i.kind != .Positional { has_in = true } }
+	// rg 16 reads no path at all outside search and --files (--type-list, --generate)
+	if low.mode.kind != .Search && low.mode.kind != .Files { has_in = false }
+
 	// patterns: the first positional, unless -e or -f gave some (deduplicated, in order)
 	if low.mode.kind == .Search {
 		if len(low.patterns) == 0 {
@@ -126,6 +134,9 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 			}
 			append(&h.patterns, low.positional[0])
 			ordered_remove(&low.positional, 0)
+			for i, k in low.inputs {
+				if i.kind == .Positional { ordered_remove(&low.inputs, k); break }
+			}
 		} else {
 			seen := make(map[string]bool)
 			add :: proc(h: ^Hi_Args, seen: ^map[string]bool, p: string) {
@@ -175,16 +186,22 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	}
 
 	// paths: the rest of the positionals; none means stdin when it is readable, else ./
-	for p in low.positional {
-		if stdin_consumed && p == "-" {
-			return h, "error: attempted to read patterns from stdin while also searching stdin"
+	if has_in {
+		if e := paths_from_inputs(&h, low, &stdin_consumed); e != "" { return h, e }
+	} else {
+		for p in low.positional {
+			if stdin_consumed && p == "-" {
+				return h, "error: attempted to read patterns from stdin while also searching stdin"
+			}
+			append(&h.paths, p)
 		}
-		append(&h.paths, p)
 	}
 	log_debug("grepper::flags::hiargs", fmt.tprintf("number of paths given to search: %d", len(h.paths)))
 	if len(h.paths) > 0 {
 		h.is_one_file = len(h.paths) == 1 && (h.paths[0] == "-" || !os.is_dir(h.paths[0]))
 		log_debug("grepper::flags::hiargs", fmt.tprintf("is_one_file? %v", h.is_one_file))
+	} else if has_in && all_inputs_from_flags(low) {
+		return h, "when --in or --in0 are used, ripgrep requires at least one path"
 	} else {
 		readable := is_readable_stdin()
 		use_cwd := !readable || stdin_consumed || low.mode.kind != .Search
@@ -437,4 +454,110 @@ threads_from_env :: proc() -> (n: Maybe(int), err: string) {
 	if v == 0 { return nil, "" }
 	if v > u64(max(int)) { return fail(lossy, "number too large to fit in target type") }
 	return int(v), ""
+}
+
+// ripgrep 16.0.0's check: every input (the pattern taken out) came from --in or --in0
+@(private="file")
+all_inputs_from_flags :: proc(low: ^Low_Args) -> bool {
+	if len(low.inputs) == 0 { return false }
+	for i in low.inputs { if i.kind == .Positional { return false } }
+	return true
+}
+
+// Paths::from_low_args (ripgrep 16.0.0) over the inputs in order: a positional is a path; an
+// --in file holds one path per line (\n or \r\n, no NUL), an --in0 file NUL-terminated paths;
+// - as a file or as a line is stdin, which can be read once
+@(private="file")
+paths_from_inputs :: proc(h: ^Hi_Args, low: ^Low_Args, stdin_consumed: ^bool) -> string {
+	if stdin_consumed^ {
+		for i in low.inputs {
+			if i.value == "-" { return "error: attempted to read patterns or input file paths from stdin while also searching stdin" }
+		}
+	}
+	for input in low.inputs {
+		if input.kind == .Positional {
+			if stdin_consumed^ && input.value == "-" {
+				return "error: attempted to read from stdin: stdin has already been consumed"
+			}
+			if input.value == "-" { stdin_consumed^ = true }
+			append(&h.paths, input.value)
+			continue
+		}
+		data: []u8
+		if input.value == "-" {
+			if stdin_consumed^ {
+				return strings.concatenate({"error: attempted to read ", input_flag(input), " from stdin: stdin has already been consumed"})
+			}
+			stdin_consumed^ = true
+			d, e := os.read_entire_file(os.stdin, context.allocator)
+			if e != nil { return strings.concatenate({input_display(input), ": ", os_error_message(e)}) }
+			data = d
+		} else {
+			d, e := os.read_entire_file(input.value, context.allocator)
+			if e != nil { return strings.concatenate({input_display(input), ": ", os_error_message(e)}) }
+			data = d
+		}
+		rest := string(data)
+		term: u8 = '\n' if input.kind == .Line_Terminated else 0
+		for len(rest) > 0 {
+			rec := rest
+			if i := strings.index_byte(rest, term); i >= 0 {
+				rec, rest = rest[:i], rest[i + 1:]
+			} else {
+				rest = ""
+			}
+			if input.kind == .Line_Terminated {
+				// for_byte_line: \r\n too
+				if strings.has_suffix(rec, "\r") { rec = rec[:len(rec) - 1] }
+				if strings.index_byte(rec, 0) >= 0 {
+					return strings.concatenate({input_display(input), ": file contains a NUL byte, did you intend to use --in0 instead of --in?"})
+				}
+			}
+			if rec == "-" {
+				if stdin_consumed^ {
+					return strings.concatenate({"error: attempted to read `-` line in ", input_flag(input), " from stdin: stdin has already been consumed"})
+				}
+				stdin_consumed^ = true
+			}
+			// ByteSlice::to_path: the bytes as they are on Unix, valid UTF-8 on Windows
+			when ODIN_OS == .Windows {
+				if e := utf8_error_display(transmute([]u8)rec); e != "" { return strings.concatenate({input_display(input), ": ", e}) }
+			}
+			append(&h.paths, strings.clone(rec))
+		}
+	}
+	return ""
+}
+
+// bstr's Utf8Error Display, or "" for valid UTF-8
+@(private="file")
+utf8_error_display :: proc(b: []u8) -> string {
+	for i := 0; i < len(b); {
+		r, size := utf8.decode_rune(b[i:])
+		if r == utf8.RUNE_ERROR && size <= 1 {
+			n := utf8_decode_lossy_len(b[i:])
+			if i + n >= len(b) && utf8_is_incomplete(b[i:]) {
+				return fmt.tprintf("incomplete UTF-8 byte sequence from index %d", i)
+			}
+			return fmt.tprintf("invalid UTF-8 sequence of %d bytes from index %d", max(n, 1), i)
+		}
+		i += size
+	}
+	return ""
+}
+
+// whether b starts with the prefix of a valid encoding that the end cuts short
+@(private="file")
+utf8_is_incomplete :: proc(b: []u8) -> bool {
+	if len(b) == 0 { return false }
+	need := 0
+	switch {
+	case b[0] >= 0xc2 && b[0] <= 0xdf: need = 2
+	case b[0] >= 0xe0 && b[0] <= 0xef: need = 3
+	case b[0] >= 0xf0 && b[0] <= 0xf4: need = 4
+	case: return false
+	}
+	if len(b) >= need { return false }
+	for x in b[1:] { if x & 0xc0 != 0x80 { return false } }
+	return true
 }

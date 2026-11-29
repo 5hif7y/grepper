@@ -16,17 +16,28 @@
        -> X <code> <message>                     a match error
        -> R <rc> <s0> <e0> <s1> <e1> ...         the ovector, -1 for unset
 
-   Options are hex. jit is 1 to run pcre2_jit_match after pcre2_jit_compile(COMPLETE) with a
-   10 MiB JIT stack (ripgrep's), 0 for the interpreter. */
+   Options are hex. jit is 1 to run pcre2_match after pcre2_jit_compile(COMPLETE) with a 10 MiB
+   JIT stack (ripgrep's, through the pcre2 crate), 0 for the interpreter alone.
+
+   A request that crashes the C library (10.43's interpreter can read past its tables, see
+   docs/PARITY.md P-PCRE2-1) answers "S" and the oracle goes on with the next one. */
 
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <setjmp.h>
+#include <signal.h>
 #include "config.h"
 #include "pcre2_internal.h"
 
 static char line[1 << 22];
+static sigjmp_buf crash_jmp;
+
+static void on_crash(int sig) {
+  (void)sig;
+  siglongjmp(crash_jmp, 1);
+}
 
 static size_t unhex(const char *s, uint8_t *out) {
   size_t n = 0;
@@ -100,11 +111,12 @@ static void match(char **tok, pcre2_code *re) {
   pcre2_match_context *mc = pcre2_match_context_create(NULL);
   pcre2_jit_stack *js = NULL;
   int rc;
-  if (jit) {
-    if (pcre2_jit_compile(re, PCRE2_JIT_COMPLETE) != 0) { printf("X jit\n"); return; }
+  /* jit_if_available: when the JIT cannot compile the pattern, the crate silently matches
+     with the interpreter */
+  if (jit && pcre2_jit_compile(re, PCRE2_JIT_COMPLETE) == 0) {
     js = pcre2_jit_stack_create(32 * 1024, 10 * (1 << 20), NULL);
     pcre2_jit_stack_assign(mc, NULL, js);
-    rc = pcre2_jit_match(re, subj, slen, start, mopts, md, mc);
+    rc = pcre2_match(re, subj, slen, start, mopts, md, mc); /* the pcre2 crate's call: it runs the JIT */
   } else {
     rc = pcre2_match(re, subj, slen, start, mopts, md, mc);
   }
@@ -132,7 +144,18 @@ static void match(char **tok, pcre2_code *re) {
 }
 
 int main(void) {
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = on_crash;
+  sa.sa_flags = SA_NODEFER;
+  sigaction(SIGSEGV, &sa, NULL);
+  sigaction(SIGBUS, &sa, NULL);
   while (fgets(line, sizeof line, stdin)) {
+    if (sigsetjmp(crash_jmp, 1) != 0) {
+      printf("S\n");
+      fflush(stdout);
+      continue;
+    }
     char *tok[8] = {0};
     int n = 0;
     for (char *p = strtok(line, " \r\n"); p && n < 8; p = strtok(NULL, " \r\n")) tok[n++] = p;

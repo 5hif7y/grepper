@@ -20,6 +20,7 @@ UTF, UCP, INVALID = 0x80000, 0x20000, 0x4000000
 CASELESS, MULTILINE, DOTALL, EXTENDED = 0x8, 0x400, 0x20, 0x80
 UNGREEDY, DUPNAMES, NO_AUTO_CAPTURE, EMPTY_CLASS = 0x40000, 0x40, 0x2000, 0x1
 AUTO_CALLOUT, NO_START_OPT, ALT_BSUX, LITERAL = 0x4, 0x10000, 0x2, 0x2000000
+NO_AUTO_POSSESS = 0x4000
 ANYCRLF = 0x80000000  # the oracle's flag for PCRE2_NEWLINE_ANYCRLF (ripgrep's --crlf)
 X_WORD, X_LINE, X_ALT_BSUX, X_BAD_ESCAPE = 0x4, 0x8, 0x20, 0x2
 
@@ -29,7 +30,7 @@ OPTION_SETS = [
     (RG, 0), (RG | CASELESS, 0), (RG | DOTALL, 0), (RG | ANYCRLF, 0), (MULTILINE, 0),
     (MULTILINE | CASELESS, 0), (0, 0), (RG | EXTENDED, 0), (RG | UNGREEDY, 0),
     (RG | DUPNAMES, 0), (RG | NO_AUTO_CAPTURE, 0), (RG | EMPTY_CLASS, 0), (RG | AUTO_CALLOUT, 0),
-    (RG | NO_START_OPT, 0), (ALT_BSUX, X_ALT_BSUX), (RG, X_WORD), (RG, X_LINE), (RG, X_BAD_ESCAPE),
+    (RG | NO_START_OPT, 0), (RG | NO_AUTO_POSSESS | NO_START_OPT, 0), (ALT_BSUX, X_ALT_BSUX), (RG, X_WORD), (RG, X_LINE), (RG, X_BAD_ESCAPE),
     (RG | LITERAL, 0), (UTF | CASELESS, 0), (UCP | CASELESS, 0),
 ]
 
@@ -348,6 +349,51 @@ a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z
 foo(?=bar)
 (?<=\$)\d+
 \b(\w+)\s+\1\b
+a{0,2}?b
+a{1,2}?b
+a{2,3}b
+a{0,2}b
+(?i)a{0,2}?b
+(?i)a{1,2}?b
+(?i)a{0,2}b
+(?i)a{2,}?b
+[ab]{0,2}?c
+[ab]{1,2}c
+[^x]{1,3}?y
+[^x]{1,3}y
+\d{1,2}?x
+\d{0,2}x
+\D{1,2}?1
+\w{1,2}?b
+\s{0,2}?x
+.{1,2}?b
+.{0,2}b
+ä{0,2}?b
+ä{1,2}b
+(?i)ä{0,2}?b
+(?i)Ä{1,2}b
+[ä-ö]{0,2}?b
+[\x{100}-\x{200}a]{1,2}?b
+\p{L}{1,2}?b
+\p{L}{0,2}b
+\X{1,2}?b
+\R{1,2}?x
+\h{1,2}?x
+(ab){1,2}?c
+(?:ab){0,2}?c
+(a)\1{0,2}?b
+(a)\1{1,2}b
+(?i)(a)\1{0,2}?b
+x*?y
+x+?y
+x??y
+(?i)x*?y
+(?i)x+?y
+[^a]*?b
+[^a]+?b
+(?i)[^a]*?b
+\d*?x
+\d+?x
 """
 
 TOKENS = ["a", "b", "x", "ä", "😀", ".", "\\d", "\\w", "\\s", "\\D", "\\W", "\\S", "\\b", "\\B", "^", "$",
@@ -407,9 +453,49 @@ def requests(seed, nrandom):
     return out
 
 
+SUBJECTS = [b"", b"a", b"ab", b"abc", b"aaab", b"aab", b"xaa", b"abab", b"abcabc", b"ababab", b"foo bar",
+            b"foo@bar.com", b"123123", b"12-34", b"a1b2", b"x\ny", b"a\nb\n", b"a\r\nb", b"\r\n", b"\n",
+            b"hello world foo", b"Kk", "ǅǆǄ".encode(), "äöü ÄÖÜ".encode(), "😀😁x".encode(),
+            "ſs".encode(), b"a\xffb", b"\xc3", b"a\x80\x80b", b"  \t x", b"_ab_", b"(a)", b"[x]",
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "a b".encode(), b"\x0bx\x0c",
+            "Δελτα".encode(), "日本語テキスト".encode(), b"abc\x00def", b"xyzzy", b"aXbXc",
+            b"aAab", b"aaaab", b"AAAb", b"1112x", b"12x", b"xxxy", b"XxXy", b"ababababc", b"zzzzzy",
+            "ääab".encode(), "ÄÄÄb".encode(), "ääääb".encode(), b"\r\n\r\nx", b"\t\t x", b"aaaa1"]
+
+
 def line(r):
-    opts, extra, pat = r
-    return "C %x %x %s" % (opts, extra, pat.hex() if pat else "-")
+    if len(r) == 3:
+        opts, extra, pat = r
+        return "C %x %x %s" % (opts, extra, pat.hex() if pat else "-")
+    opts, extra, pat, subj, start, mopts = r
+    return "M %x %x %s %s %d %x 0" % (opts, extra, pat.hex() if pat else "-", subj.hex() if subj else "-", start, mopts)
+
+
+def match_requests(seed, nrandom):
+    """Each compiling hand-picked pattern against the subjects, with ripgrep's options, then
+    random patterns against random subjects."""
+    pats = [p for p in PATTERNS.split("\n") if p != ""]
+    out = []
+    # NO_AUTO_POSSESS and NO_START_OPTIMIZE keep the lazy and backtracking loops that the
+    # possessive opcodes and the start-of-match checks would otherwise bypass
+    for opts, extra in [(RG, 0), (RG | CASELESS, 0), (MULTILINE, 0), (RG | DOTALL, 0), (RG | ANYCRLF, 0),
+                        (RG | NO_AUTO_POSSESS | NO_START_OPT, 0), (RG | CASELESS | NO_AUTO_POSSESS | NO_START_OPT, 0),
+                        (MULTILINE | CASELESS | NO_AUTO_POSSESS | NO_START_OPT, 0)]:
+        for p in pats:
+            for subj in SUBJECTS:
+                out.append((opts, extra, p.encode("utf-8"), subj, 0, 0))
+    rnd = random.Random(seed)
+    alphabet = [b"a", b"b", b"x", b"1", b" ", b"\n", b"\r", "ä".encode(), "Ä".encode(), "😀".encode(),
+                b"\xff", b"_", b"@", b".", b"K", b"k"]
+    for _ in range(nrandom):
+        p = gen_regex(rnd, 0)
+        subj = b"".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 12)))
+        opts, extra = rnd.choice(OPTION_SETS)
+        if opts & LITERAL:
+            continue
+        start = rnd.randint(0, len(subj)) if rnd.random() < 0.2 else 0
+        out.append((opts, extra, p.encode("utf-8"), subj, start, 0))
+    return out
 
 
 def run(cmd, text):
@@ -425,20 +511,35 @@ def main():
     ap.add_argument("--random", type=int, default=3000)
     ap.add_argument("--oracle", default="/root/pcre2-oracle")
     ap.add_argument("--dump", default=os.path.join("build", "pcre2_dump.exe"))
+    ap.add_argument("--match", action="store_true", help="compare matches instead of compiles")
     a = ap.parse_args()
 
-    reqs = requests(a.seed, a.random)
+    reqs = match_requests(a.seed, a.random) if a.match else requests(a.seed, a.random)
     text = "\n".join(line(r) for r in reqs) + "\n"
     want = run(["wsl", "-d", "archlinux", "--", a.oracle], text)
     got = run([a.dump], text)
     if len(want) != len(reqs) or len(got) != len(reqs):
         sys.exit("line counts: %d requests, oracle %d, port %d" % (len(reqs), len(want), len(got)))
+    # where the C interpreter crashes (S: 10.43's OP_VREVERSE steps back over invalid UTF-8
+    # before a fragment, docs/PARITY.md P-PCRE2-1) there is no interpreter answer to compare;
+    # the port's is shown next to the JIT's, without failing the run
+    crashed = [i for i, w in enumerate(want) if w == "S"]
+    if crashed:
+        jtext = "\n".join(line(reqs[i])[:-1] + "1" for i in crashed) + "\n"
+        jit = run(["wsl", "-d", "archlinux", "--", a.oracle], jtext)
+        same = sum(1 for i, w in zip(crashed, jit) if w == got[i])
+        print("%d requests crash the C interpreter; the port gives the JIT's answer on %d" % (len(crashed), same))
+        for i, w in zip(crashed, jit):
+            if w != got[i]:
+                print("  crash %s on %s: jit %s, port %s" % (ascii(reqs[i][2])[:70], ascii(reqs[i][3])[:30], w[:20], got[i][:20]))
     bad = 0
     for r, w, g in zip(reqs, want, got):
+        if w == "S":
+            continue
         if w != g:
             bad += 1
             if bad <= 20:
-                print("DIFF opts=%x extra=%x pattern=%r" % (r[0], r[1], r[2].decode("utf-8", "replace")))
+                print("DIFF " + line(r)[:300] + "  pattern=%r" % r[2].decode("utf-8", "replace"))
                 print("  pcre2: " + w[:400])
                 print("  port:  " + g[:400])
     errors = sum(1 for w in want if w.startswith("E "))

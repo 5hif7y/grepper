@@ -79,6 +79,10 @@ once the capacity doubles (`src/regex_dfa.odin`). The documented contract ("poss
 `cap`") allows it, so it is a cost to know, not a wrong result; grepper reserves with
 doubling before such a `resize`.
 
+Seen again in grepper's PCRE2 port (F6b): growing the matcher's frame vector one frame at a
+time made a deep recursion (`(?R){1,}`, run to the match limit of ten million calls) run for
+over three hours instead of seconds; doubled as the C does, 3.4 s in a debug build.
+
 ## 9. Narrow stores followed by a wide load of the same bytes
 
 With `-o:speed` (LLVM), two codegen shapes stall on store forwarding in a hot loop:

@@ -326,7 +326,6 @@ get_branchlength :: proc(pptrptr: ^int, minptr: ^int, errcodeptr: ^int, lcptr: ^
 
 	parsed_skip_failed: {
 		scan: for ;; pptr += 1 {
-			gptr, gptrend: int
 			escape: u32
 			group: u32 = 0
 			itemlength: u32 = 0

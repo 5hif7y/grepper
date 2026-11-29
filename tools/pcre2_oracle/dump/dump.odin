@@ -61,6 +61,33 @@ show :: proc(re: ^pcre2.Code, b: ^strings.Builder) {
 	strings.write_string(b, "\n")
 }
 
+// M: the interpreter's answer (the jit field is ignored: there is no JIT)
+match :: proc(re: ^pcre2.Code, tok: []string, b: ^strings.Builder) {
+	subj := unhex(tok[4])
+	start, _ := strconv.parse_uint(tok[5], 10)
+	mopts, _ := strconv.parse_uint(tok[6], 16)
+	md := pcre2.match_data_create_from_pattern(re)
+	defer pcre2.match_data_free(md)
+	rc := pcre2.pcre2_match(re, subj, uint(start), u32(mopts), md, nil)
+	if rc == pcre2.PCRE2_ERROR_NOMATCH {
+		strings.write_string(b, "N\n")
+	} else if rc < 0 {
+		fmt.sbprintf(b, "X %d ", rc)
+		puthex(b, transmute([]u8)pcre2.get_error_message(rc))
+		strings.write_string(b, "\n")
+	} else {
+		fmt.sbprintf(b, "R %d", rc)
+		for i in 0 ..< int(md.oveccount) {
+			if md.ovector[2 * i] == pcre2.UNSET {
+				strings.write_string(b, " -1 -1")
+			} else {
+				fmt.sbprintf(b, " %d %d", md.ovector[2 * i], md.ovector[2 * i + 1])
+			}
+		}
+		strings.write_string(b, "\n")
+	}
+}
+
 main :: proc() {
 	// the whole batch of requests at once (the driver closes stdin)
 	data, rerr := os.read_entire_file_from_file(os.stdin, context.allocator)
@@ -75,6 +102,12 @@ main :: proc() {
 			re := compile(tok, &b)
 			if re != nil {
 				show(re, &b)
+				pcre2.code_free(re)
+			}
+		} else if tok[0] == "M" && len(tok) == 8 {
+			re := compile(tok, &b)
+			if re != nil {
+				match(re, tok, &b)
 				pcre2.code_free(re)
 			}
 		} else {

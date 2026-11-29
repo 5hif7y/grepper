@@ -195,7 +195,7 @@ since the previous list are under "Done" at the end, with their commits.
 
 | # | Item | Flags | NVOL |
 |---|---|---|---|
-| F6 | PCRE2's features on grepper's own engine (D1): look-around, backreferences, the PCRE syntax and its errors, with #3503; then `--engine pcre2`, and `--engine auto`'s fallback (F5 refuses it). In progress, as a port of PCRE2 10.43 itself (`src/pcre2`, BSD-3-Clause kept): F6a the compiler (pcre2_compile, auto_possess, study) is done, byte-equal to the C over ~100k patterns (`tests/pcre2_compare.py` against `tools/pcre2_oracle`); next F6b the matcher (pcre2_match), F6c grep-pcre2's matcher and the flags | `-P --pcre2-version --engine` | new: whatever SIMD steps the ported features need |
+| F6 | PCRE2's features on grepper's own engine (D1): look-around, backreferences, the PCRE syntax and its errors, with #3503; then `--engine pcre2`, and `--engine auto`'s fallback (F5 refuses it). In progress, as a port of PCRE2 10.43 itself (`src/pcre2`, BSD-3-Clause kept): F6a the compiler (pcre2_compile, auto_possess, study) and F6b the matcher (pcre2_match, the interpreter: there is no JIT) are done, equal to the C's results (`tests/pcre2_compare.py` against `tools/pcre2_oracle`); next F6c grep-pcre2's matcher and the flags, then the JIT differences P-PCRE2-2..5 against rg itself | `-P --pcre2-version --engine` | new: whatever SIMD steps the ported features need |
 | F7 | hyperlinks | `--hyperlink-format --hostname-bin` | none |
 | F8 | skipping the file stdout is redirected to, with #3617 | | none |
 | F9 | the `--debug` and `--trace` logs (they would also show the meta strategy chosen, which today needs a debug build) | `--debug --trace` | none |
@@ -228,7 +228,23 @@ since the previous list are under "Done" at the end, with their commits.
 | N1 | Odin | `os.open` on Linux fills `File.name` with readlink of `/proc/self/fd/N` on every open (`core/os/file_linux.odin`, `_new_file` -> `_get_full_path`): one syscall per file that a caller may never use (8,904 on `/usr/include`); grepper opens with `open(2)` itself (5243715) |
 | N2 | Odin | `sync.cond_signal` makes a futex syscall on every call, waiters or not (`core/sync/primitives_atomic.odin`); grepper counts its waiters (a66f938) |
 | N3 | ripgrep | B6 (the two forms of a missing root's error) and B2's race seen again (`-l alpha sub d1` loses `sub/deep/` in 41 of 100 runs at `-j4`) |
+| N5 | PCRE2 | the interpreter's OP_VREVERSE reads invalid UTF-8 before a MATCH_INVALID_UTF fragment and can crash (10.43 to 10.46); the JIT misplaces `\z` in variable-length lookbehinds, and fails every variable-length lookbehind at a fragment's start; JIT and interpreter differ on invalid UTF-8 and at offsets inside a character, and in the error for a recursion loop. All in `docs/pcre2-findings.md`, to audit before anything is reported |
 | N4 | Odin | `resize` on a dynamic array sets its capacity to the new length, so growing a table a row at a time is quadratic on Windows (finding 8, 9196575); narrow stores followed by a wide load of the same bytes stall on store forwarding in `-o:speed` code (finding 9, 430eced); on Windows `os.pipe` makes both ends of a pipe inheritable and `os.process_start` lets the child inherit them all (finding 10, read from the source, not reproduced yet). All in `docs/odin-findings.md`, with findings 1-7, to audit before anything is reported |
+
+### 5b. PCRE2: where grepper's port and rg -P can differ
+
+rg -P runs PCRE2's JIT; grepper runs a port of PCRE2's interpreter (`src/pcre2`), equal to the
+C interpreter on every comparison request (`tests/pcre2_compare.py`). Measured on 83,418 random
+requests, the C JIT and the C interpreter give the same result on every valid-UTF-8 subject
+matched from a character boundary; they differ as below (`docs/pcre2-findings.md`).
+
+| # | Where | grepper | rg 14.1.1 |
+|---|---|---|---|
+| P-PCRE2-1 | a variable-length lookbehind stepping back over invalid UTF-8 before a MATCH_INVALID_UTF fragment | the fragment's start capped as the subject's start, the interpreter's rule where it does not crash; `GET_UCD` gets a dummy record past U+10FFFF | the JIT's answer (the C interpreter would crash) |
+| P-PCRE2-2 | `\z` inside a variable-length lookbehind (`(?<=b?\z)`) | the interpreter's match | the JIT's, at another place |
+| P-PCRE2-3 | invalid UTF-8 in the subject, a start offset inside a character | the interpreter's fragments | the JIT's |
+| P-PCRE2-4 | a recursion loop (`(?0)`) | error -52 | error -46 |
+| P-PCRE2-5 | a variable-length lookbehind at a fragment's start whose minimum is zero (`(?<=a{0,1})c` on `b\xffc`) | the interpreter's: it holds with zero characters | the JIT's: it fails |
 
 ### 6. Decisions
 

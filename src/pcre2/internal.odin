@@ -32,10 +32,19 @@ PCRE2_HASBKPORX :: 0x00100000 // contains \P, \p, or \X
 PCRE2_HASBKC :: 0x00400000 // contains \C
 PCRE2_HASACCEPT :: 0x00800000 // contains (*ACCEPT)
 
+// GET_UCD. The 8-bit C library indexes the tables with any value; past U+10FFFF (an invalid
+// UTF-8 byte decoded as a 5- or 6-byte character, which 10.43's OP_VREVERSE can step back
+// onto before a MATCH_INVALID_UTF fragment) it reads out of bounds and may crash. Here such
+// values get the 32-bit library's dummy record (docs/PARITY.md, P-PCRE2-1)
 get_ucd :: #force_inline proc "contextless" (ch: u32) -> ^Ucd_Record {
+	if ch > MAX_UTF_CODE_POINT do return &dummy_ucd_record
 	c := int(ch)
 	return &ucd_records[ucd_stage2[int(ucd_stage1[c / UCD_BLOCK_SIZE]) * UCD_BLOCK_SIZE + c % UCD_BLOCK_SIZE]]
 }
+
+// pcre2_ucd.c's dummy_ucd_record of the 32-bit library
+@(private)
+dummy_ucd_record := Ucd_Record{ucp_Unknown, ucp_Cn, ucp_gbOther, 0, 0, 0 | (ucp_bidiL << UCD_BIDICLASS_SHIFT), 0}
 ucd_chartype :: #force_inline proc "contextless" (ch: u32) -> u32 { return u32(get_ucd(ch).chartype) }
 ucd_script :: #force_inline proc "contextless" (ch: u32) -> u32 { return u32(get_ucd(ch).script) }
 ucd_category :: #force_inline proc "contextless" (ch: u32) -> u32 { return ucp_gentype[get_ucd(ch).chartype] }
@@ -81,7 +90,11 @@ GET_EXTRALEN :: #force_inline proc "contextless" (c: u32) -> u32 { return u32(ut
 NOT_FIRSTCU :: #force_inline proc "contextless" (c: u32) -> bool { return c & 0xc0 == 0x80 }
 
 // GETUTF8: the rest of a UTF-8 character whose first byte c is at e[i], not advancing
+// The C decodes without bounds: at an invalid lead byte next to the end of the subject (in
+// WAS_NEWLINE before a fragment of MATCH_INVALID_UTF, for one) it reads past the end. Here
+// a code unit past the end reads as 0; the C's value there is whatever memory follows
 GETUTF8 :: #force_inline proc "contextless" (c: u32, e: []u8, i: int) -> u32 {
+	if i + 5 >= len(e) do return getutf8_short(c, e, i)
 	if c & 0x20 == 0 {
 		return (c & 0x1f) << 6 | u32(e[i + 1] & 0x3f)
 	} else if c & 0x10 == 0 {
@@ -94,6 +107,22 @@ GETUTF8 :: #force_inline proc "contextless" (c: u32, e: []u8, i: int) -> u32 {
 	}
 	return (c & 0x01) << 30 | u32(e[i + 1] & 0x3f) << 24 | u32(e[i + 2] & 0x3f) << 18 |
 		u32(e[i + 3] & 0x3f) << 12 | u32(e[i + 4] & 0x3f) << 6 | u32(e[i + 5] & 0x3f)
+}
+
+// GETUTF8 near the end of the slice, with the units past it as 0
+@(private)
+getutf8_short :: proc "contextless" (c: u32, e: []u8, i: int) -> u32 {
+	b :: #force_inline proc "contextless" (e: []u8, k: int) -> u32 { return k < len(e) ? u32(e[k] & 0x3f) : 0 }
+	if c & 0x20 == 0 {
+		return (c & 0x1f) << 6 | b(e, i + 1)
+	} else if c & 0x10 == 0 {
+		return (c & 0x0f) << 12 | b(e, i + 1) << 6 | b(e, i + 2)
+	} else if c & 0x08 == 0 {
+		return (c & 0x07) << 18 | b(e, i + 1) << 12 | b(e, i + 2) << 6 | b(e, i + 3)
+	} else if c & 0x04 == 0 {
+		return (c & 0x03) << 24 | b(e, i + 1) << 18 | b(e, i + 2) << 12 | b(e, i + 3) << 6 | b(e, i + 4)
+	}
+	return (c & 0x01) << 30 | b(e, i + 1) << 24 | b(e, i + 2) << 18 | b(e, i + 3) << 12 | b(e, i + 4) << 6 | b(e, i + 5)
 }
 
 // the number of extra bytes GETUTF8 consumed for first byte c (GETUTF8LEN's len increment)

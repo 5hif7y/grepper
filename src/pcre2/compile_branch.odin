@@ -950,7 +950,7 @@ compile_branch :: proc(optionsptr, xoptionsptr: ^u32, codeptr: ^int, pptrptr: ^i
 				verbculen = 0
 				tempcode = code
 				code += 1
-				for i in 0 ..< int(verbarglen) {
+				for _ in 0 ..< int(verbarglen) {
 					pptr += 1
 					meta = P[pptr]
 					if utf {

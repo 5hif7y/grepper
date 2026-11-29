@@ -70,7 +70,7 @@ Status: `done`, `partial` (what is missing is said), `todo`.
 | Feature | Flags | Status |
 |---|---|---|
 | `.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`, hidden files (the Windows hidden attribute too) | `--hidden --no-ignore` | done |
-| skipping the file stdout is redirected to | | todo |
+| skipping the file stdout is redirected to | | done: in search mode the walk skips stdout's file (a hard link to it too), not a path given on the command line; device and inode (Unix, d_ino first), volume serial and file index (Windows) (`tests/stdout_skip.py`) |
 | glob overrides, case-insensitive | `-g --iglob --glob-case-insensitive` | done |
 | file types (ripgrep's default table) | `-t -T --type-add --type-clear --type-list` | done |
 | the ignore toggles | `--no-ignore-dot -exclude -files -global -parent -vcs --no-require-git` | done |
@@ -150,7 +150,7 @@ recorded here as such.
 | #2552 | `-L` reports broken symlinks that are ignored | walk | todo: this account cannot create symlinks (WinError 1314); to try with junctions or on Linux |
 | #3534 | symlink loops above the search root are not detected | walk | todo: as #2552 |
 | #3382 | buffered matches lost after an error in a parallel search | walk | fixed: grepper's walk prints a search's buffer after its error; shown with a truncated archive under `-z -j2` (`tests/zip_compare.py`, rg 14.1.1 prints nothing) |
-| #3617 | on Windows, stdout that is a pipe is compared against the searched files | walk | todo, with the stdout check |
+| #3617 | on Windows, stdout that is a pipe is compared against the searched files | walk | fixed as 16.0.0 does (138deed): only a stdout that is a disk file (GetFileType) is compared, so a pipe opens no file twice |
 | #2094 #3076 | `-m` with `-U` shows too many matches | multiline | fixed in the multi line search only; upstream moved `-m` to the searcher in every mode (a6e0be3), which is where #3593, R16-1 and R16-2 came from, so line mode keeps 14.1.1's |
 | #3180 | `-U` with `-r` panics | multiline | fixed (grepper's port panicked the same way) |
 | #1983 #3364 | `--json` emits one match per multiline match block | multiline | fixed |
@@ -198,7 +198,6 @@ since the previous list are under "Done" at the end, with their commits.
 
 | # | Item | Flags | NVOL |
 |---|---|---|---|
-| F8 | skipping the file stdout is redirected to, with #3617 | | none |
 | F9 | the `--debug` and `--trace` logs (they would also show the meta strategy chosen, which today needs a debug build) | `--debug --trace` | none |
 | F10 | rg's exact help and version text, the man page and the completions | `-h --help -V --generate` | none |
 | F11 | the flags rg added after 14.1.1, under grepper's own names (D2) | per flag | none |
@@ -258,6 +257,7 @@ matched from a character boundary; they differ as below (`docs/pcre2-findings.md
 
 | # | What | Commits |
 |---|---|---|
+| F8 | the ignore crate's skip_stdout: in search mode, a walked entry that is the file stdout is redirected to is skipped (14.1.1 checks the inode from readdir first on Unix, then opens the path and compares device and inode, or volume serial and file index on Windows; a failed open is that entry's error), with #3617. `tests/stdout_skip.py` (new: stdout redirected into the tree, a subdirectory, outside it, a hard link, a path given explicitly, `-c -l --files -uuu --sort -j4`): 12/12 Windows and Linux; with the skip off 4/12 | 74e8ad9 |
 | F7 | `--hyperlink-format` and `--hostname-bin` as grep-printer 0.2.2 and hiargs.rs: every alias, the parser's errors as flag errors, links around the path (and the line number under a heading when the format has `{line}`), the first match's column even without `--column`, the canonical path (GetFinalPathNameByHandleW, realpath) percent-encoded, `{host}` from the program's trimmed output or GetComputerNameExW/gethostname, `{wslprefix}`. Adopted: #3526, #3577. Not adopted: 16.0.0's aliases (Zed, Cursor) wait for F11, and its `std::path::absolute` on Windows (#2865, a speed change that also changes links through junctions and symlinks). 41 cases in `tests/compare.py`, Windows and Linux | 2178fe9 |
 | F6 | PCRE2's features (D1: nothing linked), as a port of PCRE2 10.43 (`src/pcre2`, BSD-3-Clause kept): the compiler (F6a) and the interpreter (F6b), equal to the C library on every request of `tests/pcre2_compare.py` (163,698 corpus requests; three seeds of ~180,000), then grep-pcre2's matcher and the flags (F6c): `-P`, `--engine pcre2`, `--engine auto`'s fallback and combined error, `--pcre2-version`, -F/-w/-x/smart case/--crlf/--no-unicode/-U as hiargs.rs sets them, capture names for `-r`, match errors ending the haystack as grep-searcher does (no finish, nothing counted), and #3503. `tests/pcre2_rg.py` against rg -P: every difference is one of section 5b's, checked against the C library's JIT and interpreter (tools/pcre2_oracle's `I` requests). Speed is the interpreter's, behind rg's JIT (524 MiB, Windows, best of 3, counts equal): `-P -c 'Sherlock Holmes'` 2,112 ms vs rg 1,077, `(?<=Sherlock )Holmes` 1,780 vs 1,275, `zq_never_here_7` 1,543 vs 1,037, `\w+ing\b` 32,412 vs 2,015, `(\w)\1` 39,218 vs 3,811 (P13) | efa40ec, 2dc30ce, 597704b |
 | P2 | regex-automata's three reverse strategies, ported from 0.4.18 with regex 1.13.1's soundness proofs (rust-lang/regex#1354; ripgrep 14.1.1's versions report wrong matches: section 6). They find the literal with the forward prefilter and run only the DFA backwards, so P2 needed no reverse memmem from NVOL (the previous list said it did). ReverseAnchored (`\z`): `-U -c '[a-z]+\n\z'` 1412 -> 19 ms (rg 50), `-c '[a-z]+\z'` 1607 -> 713 (rg 948). ReverseSuffix: `-U -c '\s+Holmes'` 2105 -> 769 (rg 869, rg 16.0.0 811). ReverseInner: `-U -c '[a-z]+_parse_[a-z]+'` 1300 -> 307 (rg 337, rg 16.0.0 306). Also the fast line path under `-U` for a regex that cannot match a newline: `-U -c '[0-9]ms'` 392 -> 71 ms on Linux (rg 72) | fac79a4, dae29e5, f7250c8, 935bca6, 349c3c5 |

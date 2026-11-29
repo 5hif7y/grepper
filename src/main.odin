@@ -10,18 +10,6 @@ import pcre2 "pcre2"
 
 VERSION :: "0.0.1"
 
-USAGE :: `grepper ` + VERSION + `
-A recursive line-oriented search tool: a port of ripgrep 14.1.1 to Odin, with NVOL's SIMD.
-
-USAGE:
-    grepper [OPTIONS] PATTERN [PATH ...]
-    grepper [OPTIONS] -e PATTERN ... [PATH ...]
-    grepper [OPTIONS] --files [PATH ...]
-
-Flags are ripgrep's, with ripgrep's meaning. A flag grepper does not implement yet is an
-error, never ignored; docs/PARITY.md lists what is done.
-`
-
 main :: proc() {
 	os.exit(run(program_args()[1:]))
 }
@@ -83,15 +71,20 @@ run :: proc(args: []string) -> int {
 	set_log_levels(&low)
 	switch low.special {
 	case .None:
-	case .Help_Short, .Help_Long:
-		fmt.print(USAGE)
+	case .Help_Short:
+		write_stdout(transmute([]u8)doc_text(DOC_HELP_SHORT))
 		return 0
-	case .Version_Short, .Version_Long:
-		fmt.println("grepper", VERSION)
+	case .Help_Long:
+		write_stdout(transmute([]u8)doc_text(DOC_HELP_LONG))
+		return 0
+	case .Version_Short:
+		write_stdout(transmute([]u8)version_short())
+		return 0
+	case .Version_Long:
+		write_stdout(transmute([]u8)version_long())
 		return 0
 	case .Version_PCRE2:
-		// generate_pcre2: grepper's PCRE2 is a port of the interpreter, with no JIT
-		fmt.printf("PCRE2 %d.%d is available (JIT is unavailable)\n", pcre2.PCRE2_MAJOR, pcre2.PCRE2_MINOR)
+		write_stdout(transmute([]u8)pcre2_version_text())
 		return 0
 	}
 	if low.no_config {
@@ -164,7 +157,10 @@ run :: proc(args: []string) -> int {
 		write_stdout(o.buf[:])
 		return 0 if len(h.types.defs) > 0 else 1
 	case .Generate:
-		unreachable()     // refused in hi_from_low
+		// main.rs's generate: the man page or a shell's completions
+		texts := [Generate_Mode]string{.Man = DOC_MAN, .Complete_Bash = DOC_COMPLETE_BASH, .Complete_Zsh = DOC_COMPLETE_ZSH, .Complete_Fish = DOC_COMPLETE_FISH, .Complete_PowerShell = DOC_COMPLETE_POWERSHELL}
+		write_stdout(transmute([]u8)doc_text(texts[h.mode.generate]))
+		return 0
 	}
 	if matched && (h.quiet || !messages_errored) { return 0 }
 	if messages_errored { return 2 }
@@ -326,4 +322,9 @@ rg_is_fixed_strings :: proc(h: ^Hi_Args) -> bool {
 suggest_pcre2 :: proc(msg: string) -> string {
 	if !strings.contains(msg, "backreferences") && !strings.contains(msg, "look-around") { return msg }
 	return strings.concatenate({msg, "\n\nConsider enabling PCRE2 with the --pcre2 flag, which can handle backreferences\nand look-around."})
+}
+
+// generate_pcre2: grepper's PCRE2 is a port of the interpreter, with no JIT
+pcre2_version_text :: proc() -> string {
+	return fmt.tprintf("PCRE2 %d.%d is available (JIT is unavailable)\n", pcre2.PCRE2_MAJOR, pcre2.PCRE2_MINOR)
 }

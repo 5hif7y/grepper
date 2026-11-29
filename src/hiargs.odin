@@ -97,7 +97,6 @@ Hi_Args :: struct {
 
 // What grepper does not do yet: an error, never a silently different search.
 unsupported :: proc(low: ^Low_Args) -> string {
-	if low.mode.kind == .Generate { return "--generate" }
 	if low.encoding == .Some && !encoding_supported(low.encoding_value) { return "-E with a CJK encoding" }
 	return ""
 }

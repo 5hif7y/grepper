@@ -39,7 +39,7 @@ per comparison, per match or per entry outside that rhythm accumulates.
 
 | # | What | Where | Known |
 |---|---|---|---|
-| M1 | `--sortr path` allocates two component arrays per comparison, never freed before the first file is consumed: 835 MB peak over 41k files, against 8 MB for `--sort path` and 21 MB for rg's `--sortr path` (the review measured 2.3 GB over 100k). `--sort modified` stats every file into the same allocator | `walk.odin:518,530,546-553` | verified |
+| M1 | ~~`--sortr path` allocates two component arrays per comparison~~ **Fixed:** `path_less` reads the components in place (`Component_Iter`). Research-LLOG, 41,224 files: 838 MB peak before, 14.2 MB after, rg 21.4 MB, the same listing byte for byte; Linux /usr, 73,988 files: 25.1 MB, rg 24.1 MB. `src/walk_test.odin` checks it against the arrays on 200,000 random paths; red check `tests/red/m1_path_less.py` (two seeds, both fail). `--sort modified` was measured too and is no debt: 17.2 MB, rg 22.5 MB | `walk.odin` (`path_less`) | fixed |
 | M2 | `-c --stats` (one dynamic array per matched line) and `--json` (one range slice per match line) keep everything until the file ends: 8M matching lines (24 MB, `--no-mmap`) peak at 984 MB and 129 MB, against 6 MB for `-c` | `printer_summary.odin:63-65`, `printer_json.odin:97` | measured |
 | M3 | Parent-ignore matching joins a heap path per walked entry, never freed: `-j1 --files` over Research-LLOG peaks at 16.8 MB, 12.9 MB with `--no-ignore-parent` (about 230 B per entry). Using the temp allocator, which `walk_dir` already frees per entry, fixes it | `ignore_dir.odin:346` | verified |
 | M4 | Unix: `--max-bytes` with a memory map shortens the mapping's slice before the deferred unmap, so only the first n bytes are unmapped (with n = 0 munmap fails and the whole mapping stays) | `search_worker.odin:228-232`, `mmap_other.odin:85-87` | read |
@@ -99,7 +99,7 @@ spawned at that instant can inherit the descriptor.
 
 ## Order when grepper resumes
 
-1. ~~G1~~ (fixed), M1 and M2 (memory that a large tree or file makes visible), M3.
+1. ~~G1~~ and ~~M1~~ (fixed), M2 (memory that a large tree or file makes visible), M3.
 2. G2, G3, G5, G6, G11 with S8 (one error formatter), each with its case in `compare.py`.
 3. I1, I3, I4, I5 and I9/T6 (the runner, the red checks of I6 kept in `tests/red/`), so every
    later fix runs on a clean, reproducible suite.

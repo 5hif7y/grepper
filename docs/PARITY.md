@@ -43,7 +43,7 @@ Status: `done`, `partial` (what is missing is said), `todo`.
 | buffering | `--line-buffered --block-buffered` | done: accepted; grepper writes each file's output whole |
 | statistics | `--stats` | done |
 | JSON Lines output (base64 for invalid UTF-8) | `--json` | done |
-| hyperlinks | `--hyperlink-format --hostname-bin` | todo |
+| hyperlinks | `--hyperlink-format --hostname-bin` | done: grep-printer's formats, aliases and errors, the OSC 8 links of the standard, summary and path printers (only with colours), paths canonicalised as `Path::canonicalize` and percent-encoded, `{host}` from `--hostname-bin` or the platform, `{wslprefix}` from `WSL_DISTRO_NAME` (`src/hyperlink.odin`) |
 | stdin when no path and stdin is not a terminal; `-` as a path | | done |
 | search binary files | `--binary -a` | done |
 | line terminators | `--crlf --null-data` | done |
@@ -125,6 +125,8 @@ recorded here as such.
 
 | Upstream | Bug | Area | Status |
 |---|---|---|---|
+| #3526 | hyperlink paths with bytes that are not UTF-8 put those bytes into the escape sequence | hyperlinks | fixed as 16.0.0 does (144ea1e): such bytes are percent-encoded (`tests/compare.py`, on Unix) |
+| #3577 | the hostname buffer has no room for the NUL when the name is HOST_NAME_MAX long | hyperlinks | fixed as 16.0.0 does (e082e98): one byte more |
 | #1332 #3001 | `rg -vf file` with an empty `file` should match every line | patterns | fixed, also under `-i`/`-S`, where 16.0.0 still prints nothing |
 | regex #1354 (regex 1.13.1, regex-automata 0.4.18) | the reverse suffix (and reverse inner) search reports the first literal candidate it confirms, even when a match starting earlier ends at a later one: `rg -o '[a-c][^
 ]*xz|z'` on `a z xz` prints `z` twice, where the leftmost-first match is `a z xz` (rg 16.0.0 prints `a z xz`) | regex | fixed: both strategies are used only when regex-automata 0.4.18's proofs hold (`src/meta_prefix.odin`, `src/meta_reverse_inner.odin`, unit tests in `src/meta_prefix_test.odin`; regex's own 20 regression tests for them in `tests/regex_regression.py`: grepper 39/39 searches, rg 14.1.1 19/39); 0.4.18's proofs are conservative (rg 16.0.0 keeps `-U '[A-Z][a-z]+Error'` on the Core search, 1,458 ms on the 524 MiB file); grepper adds two of its own (P8: 376 ms, rg 14.1.1 407), checked by `tests/reverse_proof_fuzz.py` against rg 16.0.0 |
@@ -196,7 +198,6 @@ since the previous list are under "Done" at the end, with their commits.
 
 | # | Item | Flags | NVOL |
 |---|---|---|---|
-| F7 | hyperlinks | `--hyperlink-format --hostname-bin` | none |
 | F8 | skipping the file stdout is redirected to, with #3617 | | none |
 | F9 | the `--debug` and `--trace` logs (they would also show the meta strategy chosen, which today needs a debug build) | `--debug --trace` | none |
 | F10 | rg's exact help and version text, the man page and the completions | `-h --help -V --generate` | none |
@@ -257,6 +258,7 @@ matched from a character boundary; they differ as below (`docs/pcre2-findings.md
 
 | # | What | Commits |
 |---|---|---|
+| F7 | `--hyperlink-format` and `--hostname-bin` as grep-printer 0.2.2 and hiargs.rs: every alias, the parser's errors as flag errors, links around the path (and the line number under a heading when the format has `{line}`), the first match's column even without `--column`, the canonical path (GetFinalPathNameByHandleW, realpath) percent-encoded, `{host}` from the program's trimmed output or GetComputerNameExW/gethostname, `{wslprefix}`. Adopted: #3526, #3577. Not adopted: 16.0.0's aliases (Zed, Cursor) wait for F11, and its `std::path::absolute` on Windows (#2865, a speed change that also changes links through junctions and symlinks). 41 cases in `tests/compare.py`, Windows and Linux | 2178fe9 |
 | F6 | PCRE2's features (D1: nothing linked), as a port of PCRE2 10.43 (`src/pcre2`, BSD-3-Clause kept): the compiler (F6a) and the interpreter (F6b), equal to the C library on every request of `tests/pcre2_compare.py` (163,698 corpus requests; three seeds of ~180,000), then grep-pcre2's matcher and the flags (F6c): `-P`, `--engine pcre2`, `--engine auto`'s fallback and combined error, `--pcre2-version`, -F/-w/-x/smart case/--crlf/--no-unicode/-U as hiargs.rs sets them, capture names for `-r`, match errors ending the haystack as grep-searcher does (no finish, nothing counted), and #3503. `tests/pcre2_rg.py` against rg -P: every difference is one of section 5b's, checked against the C library's JIT and interpreter (tools/pcre2_oracle's `I` requests). Speed is the interpreter's, behind rg's JIT (524 MiB, Windows, best of 3, counts equal): `-P -c 'Sherlock Holmes'` 2,112 ms vs rg 1,077, `(?<=Sherlock )Holmes` 1,780 vs 1,275, `zq_never_here_7` 1,543 vs 1,037, `\w+ing\b` 32,412 vs 2,015, `(\w)\1` 39,218 vs 3,811 (P13) | efa40ec, 2dc30ce, 597704b |
 | P2 | regex-automata's three reverse strategies, ported from 0.4.18 with regex 1.13.1's soundness proofs (rust-lang/regex#1354; ripgrep 14.1.1's versions report wrong matches: section 6). They find the literal with the forward prefilter and run only the DFA backwards, so P2 needed no reverse memmem from NVOL (the previous list said it did). ReverseAnchored (`\z`): `-U -c '[a-z]+\n\z'` 1412 -> 19 ms (rg 50), `-c '[a-z]+\z'` 1607 -> 713 (rg 948). ReverseSuffix: `-U -c '\s+Holmes'` 2105 -> 769 (rg 869, rg 16.0.0 811). ReverseInner: `-U -c '[a-z]+_parse_[a-z]+'` 1300 -> 307 (rg 337, rg 16.0.0 306). Also the fast line path under `-U` for a regex that cannot match a newline: `-U -c '[0-9]ms'` 392 -> 71 ms on Linux (rg 72) | fac79a4, dae29e5, f7250c8, 935bca6, 349c3c5 |
 | P4 | `--dfa-size-limit`, parsed and ignored before: the lazy DFAs' cache in bytes (1000 MiB by default, as grep-regex), no lazy DFA below the minimum capacity, and regex-automata's give-up rule (3 clears, under 10 bytes searched per state). Default searches do not change (no cache was ever cleared on the 524 MiB file); `-U -c '\w+\s+Holmes\s+\w+'` at 64K 370 ms vs rg 491 | 2fc031c |

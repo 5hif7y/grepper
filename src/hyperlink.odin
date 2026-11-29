@@ -154,36 +154,77 @@ hyperlink_format_parse :: proc(s: string) -> (f: Hyperlink_Format, err: string) 
 // only for a format that uses it (ripgrep looks it up on every run; the result is the same)
 hyperlink_config_init :: proc(format: Hyperlink_Format, hostname_bin: string) {
 	hyperlink_config.format = format
-	for p in format.parts {
-		if p.kind == .Host { hyperlink_config.host = hostname(hostname_bin); break }
+	hyperlink_config.host = hostname(hostname_bin)
+	if h, ok := hyperlink_config.host.?; ok {
+		log_debug("grepper::flags::hiargs", strings.concatenate({"found hostname for hyperlink configuration: ", h}, context.temp_allocator))
 	}
 	hyperlink_config.wsl_prefix = wsl_prefix()
+	if w, ok := hyperlink_config.wsl_prefix.?; ok {
+		log_debug("grepper::flags::hiargs", strings.concatenate({"found wsl_prefix for hyperlink configuration: ", w}, context.temp_allocator))
+	}
+	if log_debug_on() {
+		log_debug("grepper::flags::hiargs", strings.concatenate({"hyperlink format: ", debug_str(hyperlink_format_display(format))}, context.temp_allocator))
+	}
+}
+
+// HyperlinkFormat's Display: the text parts and {name} for each variable
+hyperlink_format_display :: proc(f: Hyperlink_Format) -> string {
+	b: strings.Builder
+	strings.builder_init(&b, context.temp_allocator)
+	for p in f.parts {
+		switch p.kind {
+		case .Text: strings.write_string(&b, p.text)
+		case .Host: strings.write_string(&b, "{host}")
+		case .WSL_Prefix: strings.write_string(&b, "{wslprefix}")
+		case .Path: strings.write_string(&b, "{path}")
+		case .Line: strings.write_string(&b, "{line}")
+		case .Column: strings.write_string(&b, "{column}")
+		}
+	}
+	return strings.to_string(b)
 }
 
 // hiargs.rs's hostname: the trimmed output of --hostname-bin (run with no arguments and stdin
 // from the null device), else the platform's (gethostname, GetComputerNameExW)
 hostname :: proc(bin: string) -> Maybe(string) {
+	T :: "grepper::flags::hiargs"
 	if bin == "" { return platform_hostname() }
 	prog, rerr := resolve_binary(bin)
-	if rerr != "" { return platform_hostname() }
+	if rerr != "" {
+		log_debug(T, strings.concatenate({"failed to run command '", debug_path(bin), "' to get hostname (falling back to platform hostname): ", rerr}, context.temp_allocator))
+		return platform_hostname()
+	}
 	null, nerr := hay_open("NUL" when ODIN_OS == .Windows else "/dev/null")
 	if nerr != nil { return platform_hostname() }
 	defer hay_close(null)
 	r: Command_Reader
-	if command_reader_start(&r, []string{prog}, null) != "" { return platform_hostname() }
+	if serr := command_reader_start(&r, []string{prog}, null); serr != "" {
+		log_debug(T, strings.concatenate({"failed to spawn command '", debug_path(prog), "' to get hostname (falling back to platform hostname): ", serr}, context.temp_allocator))
+		return platform_hostname()
+	}
 	defer command_reader_destroy(&r)
 	out: [dynamic]u8
 	buf: [4096]u8
 	for {
 		n, e := command_reader_read(&r, buf[:])
-		if e != nil { return platform_hostname() }
+		if e != nil {
+			msg := r.failure if e == os.General_Error.Invalid_Command && r.failure != "" else os_error_message(e)
+			log_debug(T, strings.concatenate({"failed to read output from command '", debug_path(prog), "' to get hostname (falling back to platform hostname): ", msg}, context.temp_allocator))
+			return platform_hostname()
+		}
 		if n == 0 { break }
 		append(&out, ..buf[:n])
 	}
 	// io::read_to_string fails on bytes that are not UTF-8
-	if !utf8.valid_string(string(out[:])) { return platform_hostname() }
+	if !utf8.valid_string(string(out[:])) {
+		log_debug(T, strings.concatenate({"failed to read output from command '", debug_path(prog), "' to get hostname (falling back to platform hostname): stream did not contain valid UTF-8"}, context.temp_allocator))
+		return platform_hostname()
+	}
 	h := strings.trim_space(string(out[:]))
-	if h == "" { return platform_hostname() }
+	if h == "" {
+		log_debug(T, strings.concatenate({"output from command '", debug_path(prog), "' is empty after trimming leading and trailing whitespace (falling back to platform hostname)"}, context.temp_allocator))
+		return platform_hostname()
+	}
 	return strings.clone(h)
 }
 
@@ -193,7 +234,11 @@ wsl_prefix :: proc() -> Maybe(string) {
 		return nil
 	} else {
 		distro, ok := os.lookup_env("WSL_DISTRO_NAME", context.allocator)
-		if !ok || !utf8.valid_string(distro) { return nil }
+		if !ok { return nil }
+		if !utf8.valid_string(distro) {
+			log_debug("grepper::flags::hiargs", strings.concatenate({"found WSL_DISTRO_NAME=", debug_path(distro), ", but value is not UTF-8"}, context.temp_allocator))
+			return nil
+		}
 		return strings.concatenate({"wsl$/", distro})
 	}
 }

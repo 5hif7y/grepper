@@ -2,7 +2,9 @@
 #+build windows
 package grepper
 
+import "core:fmt"
 import "core:os"
+import "core:strings"
 import win32 "core:sys/windows"
 
 // The command line as UTF-8. Odin's os.args comes from the C entry point's argv, in the ANSI
@@ -35,7 +37,33 @@ COLOR_PATH_DEFAULT :: Color_Kind.Cyan
 // grep-cli's is_readable_stdin on Windows: not a console, and a disk file or a pipe
 is_readable_stdin :: proc() -> bool {
 	h := win32.GetStdHandle(win32.STD_INPUT_HANDLE)
-	if h == nil || h == win32.INVALID_HANDLE_VALUE { return false }
+	// `!stdin.is_terminal() && imp()`: nothing is logged for a console
+	if stdin_is_terminal(h) { return false }
 	t := win32.GetFileType(h)
-	return t == win32.FILE_TYPE_DISK || t == win32.FILE_TYPE_PIPE
+	if h == nil || h == win32.INVALID_HANDLE_VALUE || (t == 0 && win32.GetLastError() != 0) {
+		log_debug("grep_cli", strings.concatenate({"for heuristic stdin detection on Windows, could not get file type of stdin (thus assuming stdin is not readable): ", win_error_message(win32.GetLastError())}, context.temp_allocator))
+		return false
+	}
+	is_disk := t == win32.FILE_TYPE_DISK
+	is_pipe := t == win32.FILE_TYPE_PIPE
+	is_readable := is_disk || is_pipe
+	log_debug("grep_cli", fmt.tprintf("for heuristic stdin detection on Windows, found that is_disk=%v and is_pipe=%v, and thus concluded that is_stdin_readable=%v", is_disk, is_pipe, is_readable))
+	return is_readable
+}
+
+// std's IsTerminal on Windows: a console (GetConsoleMode succeeds), or an msys or cygwin pty
+// (a named pipe whose name holds msys- or cygwin-, then -pty)
+stdin_is_terminal :: proc(h: win32.HANDLE) -> bool {
+	if h == nil || h == win32.INVALID_HANDLE_VALUE { return false }
+	mode: win32.DWORD
+	if win32.GetConsoleMode(h, &mode) { return true }
+	FILE_NAME_INFO_CLASS :: 2      // FileNameInfo
+	buf: [1024 + 2]u32             // FILE_NAME_INFO: a DWORD length, then the name
+	if !win32.GetFileInformationByHandleEx(h, win32.FILE_INFO_BY_HANDLE_CLASS(FILE_NAME_INFO_CLASS), raw_data(buf[:]), size_of(buf)) { return false }
+	n := int(buf[0]) / 2
+	wname := ([^]u16)(&buf[1])[:min(n, 2048)]
+	name, err := win32.utf16_to_utf8(wname, context.temp_allocator)
+	if err != nil { return false }
+	is_msys := strings.contains(name, "msys-") || strings.contains(name, "cygwin-")
+	return is_msys && strings.contains(name, "-pty")
 }

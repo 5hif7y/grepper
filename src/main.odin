@@ -55,7 +55,22 @@ config_args :: proc() -> (args: [dynamic]string) {
 		if len(line) == 0 || line[0] == '#' { continue }
 		append(&args, line)
 	}
+	if log_debug_on() {
+		items := make([]string, len(args), context.temp_allocator)
+		for a, i in args { items[i] = debug_path(a) }
+		log_debug("grepper::flags::config", strings.concatenate({path, ": arguments loaded from config file: ", debug_list(items)}, context.temp_allocator))
+	}
 	return
+}
+
+// parse.rs's set_log_levels: --trace, else --debug, else nothing (ripgrep's Warn level, which
+// nothing in grepper logs at)
+set_log_levels :: proc(low: ^Low_Args) {
+	switch low.logging {
+	case .Trace: log_level = .Trace
+	case .Debug: log_level = .Debug
+	case .None: log_level = .Off
+	}
 }
 
 // exit codes as ripgrep: 0 a match, 1 none, 2 an error
@@ -65,6 +80,7 @@ run :: proc(args: []string) -> int {
 		eprint_error(e)
 		return 2
 	}
+	set_log_levels(&low)
 	switch low.special {
 	case .None:
 	case .Help_Short, .Help_Long:
@@ -78,24 +94,26 @@ run :: proc(args: []string) -> int {
 		fmt.printf("PCRE2 %d.%d is available (JIT is unavailable)\n", pcre2.PCRE2_MAJOR, pcre2.PCRE2_MINOR)
 		return 0
 	}
-	if !low.no_config {
-		if extra := config_args(); len(extra) > 0 {
-			all: [dynamic]string
-			append(&all, ..extra[:])
-			append(&all, ..args)
-			low = low_args_default()
-			if e := parse_low(all[:], &low); e != "" {
-				eprint_error(e)
-				return 2
-			}
+	if low.no_config {
+		log_debug("grepper::flags::parse", "not reading config files because --no-config is present")
+	} else if extra := config_args(); len(extra) == 0 {
+		log_debug("grepper::flags::parse", "no extra arguments found from configuration file")
+	} else {
+		all: [dynamic]string
+		append(&all, ..extra[:])
+		append(&all, ..args)
+		low = low_args_default()
+		if e := parse_low(all[:], &low); e != "" {
+			eprint_error(e)
+			return 2
 		}
+		set_log_levels(&low)
 	}
 	h, herr := hi_from_low(&low)
 	if herr != "" {
 		eprint_error(herr)
 		return 2
 	}
-	hyperlink_config_init(low.hyperlink_format, low.hostname_bin)
 	if h.mode.kind == .Search { skip_stdout = stdout_ident() }
 	matched := false
 	switch h.mode.kind {

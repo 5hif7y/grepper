@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Matías Alemán (5hif7y). SPDX-License-Identifier: MIT
 package grepper
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 
@@ -179,15 +180,21 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 		}
 		append(&h.paths, p)
 	}
+	log_debug("grepper::flags::hiargs", fmt.tprintf("number of paths given to search: %d", len(h.paths)))
 	if len(h.paths) > 0 {
 		h.is_one_file = len(h.paths) == 1 && (h.paths[0] == "-" || !os.is_dir(h.paths[0]))
+		log_debug("grepper::flags::hiargs", fmt.tprintf("is_one_file? %v", h.is_one_file))
 	} else {
-		use_cwd := !is_readable_stdin() || stdin_consumed || low.mode.kind != .Search
+		readable := is_readable_stdin()
+		use_cwd := !readable || stdin_consumed || low.mode.kind != .Search
+		log_debug("grepper::flags::hiargs", fmt.tprintf("using heuristics to determine whether to read from stdin or search ./ (is_readable_stdin=%v, stdin_consumed=%v, mode=%s)", readable, stdin_consumed, debug_mode(low.mode)))
 		h.has_implicit_path = true
 		if use_cwd {
+			log_debug("grepper::flags::hiargs", "heuristic chose to search ./")
 			append(&h.paths, "./")
 			h.is_one_file = false
 		} else {
+			log_debug("grepper::flags::hiargs", "heuristic chose to search stdin")
 			append(&h.paths, "-")
 			h.is_one_file = true
 		}
@@ -216,6 +223,8 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	if low.null { h.path_terminator = u8(0) }
 	h.quiet = low.quiet
 	h.quit_after_match = !low.stats && low.quiet
+	// take_hyperlink_config (hiargs.rs line 147, before the threads)
+	hyperlink_config_init(low.hyperlink_format, low.hostname_bin)
 	if low.sort != nil || h.is_one_file {
 		h.threads = 1
 	} else if n, ok := low.threads.?; ok {
@@ -223,6 +232,7 @@ hi_from_low :: proc(low: ^Low_Args) -> (h: Hi_Args, err: string) {
 	} else {
 		h.threads = min(max(1, os.get_processor_core_count()), 12)
 	}
+	log_debug("grepper::flags::hiargs", fmt.tprintf("using %d thread(s)", h.threads))
 	h.with_filename = low.with_filename.? or_else (low.vimgrep || !h.is_one_file)
 
 	h.before_context, h.after_context = context_get(low.ctx)
@@ -367,4 +377,19 @@ matches_possible :: proc(h: ^Hi_Args) -> bool {
 	if len(h.patterns) == 0 && !h.invert_match { return false }
 	if n, ok := h.max_count.?; ok && n == 0 { return false }
 	return true
+}
+
+// Mode's Debug: Search(Standard), Files, Types, Generate(Man) and so on
+debug_mode :: proc(m: Mode) -> string {
+	switch m.kind {
+	case .Search:
+		names := [Search_Mode]string{.Standard = "Standard", .Files_With_Matches = "FilesWithMatches", .Files_Without_Match = "FilesWithoutMatch", .Count = "Count", .Count_Matches = "CountMatches", .JSON = "JSON"}
+		return strings.concatenate({"Search(", names[m.search], ")"}, context.temp_allocator)
+	case .Files: return "Files"
+	case .Types: return "Types"
+	case .Generate:
+		names := [Generate_Mode]string{.Man = "Man", .Complete_Bash = "CompleteBash", .Complete_Zsh = "CompleteZsh", .Complete_Fish = "CompleteFish", .Complete_PowerShell = "CompletePowerShell"}
+		return strings.concatenate({"Generate(", names[m.generate], ")"}, context.temp_allocator)
+	}
+	return ""
 }
